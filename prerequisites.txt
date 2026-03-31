@@ -1,0 +1,8 @@
+Python 3.12
+Visual Studio Build Tools + C++ development
+websockets<12
+numpy<2
+
+
+Adicionar a SwiftRoute:
+if len(self.path) > 2 and self.path[2] == ':': self.path = self.path[1:]

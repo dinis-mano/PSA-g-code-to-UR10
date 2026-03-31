@@ -15,8 +15,8 @@ N210 G01 X13 Y10 Z-1           ; point J
 N220 G01 X11 Y8 Z-1 I0 J-2     ; point K
 N230 G01 X11 Y5 Z-1            ; point L
 N240 G01 X5 Y5 Z-1             ; point B
-N250 G01 X5 Y5 Z0
-N260 G28  X0 Y0
+N250 G01 Z0
+N260 G00 G28                   ; X0 Y0
 N270 M05
 N280 M30
 %
