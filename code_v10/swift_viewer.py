@@ -43,11 +43,16 @@ def viewer(
 
             # Only draw if we've moved significantly (1mm)
             if np.linalg.norm(current_tip_pos - prev_tip_pos) > 0.001:
-                # G0 rapid = faint red, G1 linear = solid blue
+                # [M06] Colour coding by motion type:
+                #   rapid       → faint red
+                #   linear/arc  → solid blue
+                #   tool_change → solid orange
                 if frame["motion"] == "rapid":
-                    line_color = [1.0, 0.0, 0.0, 0.3]  # RGBA
+                    line_color = [1.0, 0.0, 0.0, 0.3]   # RGBA faint red
+                elif frame["motion"] == "tool_change":
+                    line_color = [1.0, 0.55, 0.0, 0.8]  # RGBA orange
                 else:
-                    line_color = [0.0, 0.4, 1.0, 1.0]  # RGBA
+                    line_color = [0.0, 0.4, 1.0, 1.0]   # RGBA solid blue
 
                 draw_segment(env, prev_tip_pos, current_tip_pos, line_color)
                 prev_tip_pos = current_tip_pos.copy()

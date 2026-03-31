@@ -35,6 +35,25 @@ def trajectory(
                     q_prev = q_home.copy()
                     T_prev = robot.fkine(q_prev)
                     continue
+                # [M06] Tool change event
+                # --------------------------------------------------------
+                if event["type"] == "tool_change":
+                    tc_frames, q_curr, new_length = generate_tool_change_trajectory(
+                        robot,
+                        q_prev,
+                        event["from_tool"],
+                        event["to_tool"],
+                        dt=dt,
+                    )
+                    joint_trajectory.extend(tc_frames)
+
+                    # Update TCP state for all subsequent moves
+                    q_prev          = q_curr
+                    T_prev          = robot.fkine(q_prev)
+                    current_tool_id = event["to_tool"]
+                    tool_length     = new_length
+                    continue
+
 
                 # Standard movement logic
                 wp_meters = event["pos"] * scale + offset

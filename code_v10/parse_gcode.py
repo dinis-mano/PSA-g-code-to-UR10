@@ -70,6 +70,40 @@ def parse_gcode(
                 stop_code = True
                 continue
 
+            # [M06] Tool selection word — T<number> (e.g. T01, T2, T12)
+            # Must appear before M06 on the same line or on a prior line.
+            if command.startswith("T") and command[1:].isdigit():
+                pending_tool_id = int(command[1:])
+                if INFO:
+                    tqdm.write(
+                        f"[Info] {n_val}: Tool T{pending_tool_id:02d} "
+                        f"selected (not yet changed)"
+                    )
+                continue
+
+            # [M06] Tool change command — M06 or M6
+            if command in ("M06", "M6"):
+                if pending_tool_id == current_tool_id:
+                    tqdm.write(
+                        f"[Warning] {n_val}: M06 requested but "
+                        f"T{pending_tool_id:02d} is already in the spindle. "
+                        f"Skipping tool change."
+                    )
+                else:
+                    raw_events.append({
+                        "type":         "tool_change",
+                        "from_tool":    current_tool_id,
+                        "to_tool":      pending_tool_id,
+                        "line":         n_val,
+                    })
+                    current_tool_id = pending_tool_id
+                    if INFO:
+                        tqdm.write(
+                            f"[Info] {n_val}: M06 — changing to "
+                            f"T{current_tool_id:02d}"
+                        )
+                continue
+
             # Metric/Inperial Coordenates
             if command in ("G20"):
                 imperic_values = True
