@@ -3,6 +3,8 @@ from tqdm import tqdm
 import roboticstoolbox as rtb
 from spatialmath import SE3
 from config import N_INTERP, ACC, VEL, SCALE, OFFSET, MIN_STEPS_PER_METER
+from movements import move_lin                        # fast Jacobian-based linear move
+from tool_change import generate_tool_change_trajectory  # [M06]
 
 def trajectory(
     robot,
@@ -22,6 +24,10 @@ def trajectory(
     reported_errors = set()
     dt = 0.02 
 
+    # [M06] Active tool state
+    current_tool_id = 0
+    tool_length     = 0.0  # TCP Z-offset [m]; 0 = no tool
+
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
             for event in pbar:
@@ -35,6 +41,7 @@ def trajectory(
                     q_prev = q_home.copy()
                     T_prev = robot.fkine(q_prev)
                     continue
+
                 # [M06] Tool change event
                 # --------------------------------------------------------
                 if event["type"] == "tool_change":
@@ -60,7 +67,14 @@ def trajectory(
                 
                 # Use the orientation that was active when this move was parsed (set by G17/G18/G19)
                 target_rot = event["rot"]
-                T_target = SE3.Trans(wp_meters) * target_rot
+
+                # [M06] TCP compensation: shift flange back by tool_length
+                # so the programmed G-code tip position lands on wp_meters.
+                T_target = (
+                    SE3.Trans(wp_meters)
+                    * target_rot
+                    * SE3.Trans([0, 0, -tool_length])
+                )
                 
                 dist = np.linalg.norm(T_target.t - T_prev.t)
                 if dist < 1e-6: continue # Error Parameter
@@ -87,22 +101,14 @@ def trajectory(
                 
                 else: # caso seja linear ou circulo
 
-                    # Linear move with locked orientation
-                    start_pos = T_prev.t
-                    end_pos = wp_meters
-                    
-                    for i in range(num_steps):
-                        s = i / (num_steps - 1)
-                        interp_pos = start_pos + (end_pos - start_pos) * s
-                        T_step = SE3.Trans(interp_pos) * target_rot
-                        
-                        # Using current q_prev as seed prevents the wrist from spinning sideways
-                        sol = robot.ikine_LM(T_step, q0=q_prev)
-                        if sol.success:
-                            joint_trajectory.append({"q": sol.q, "motion": "linear", "dt": dt})
-                            q_prev = sol.q
-                        else:
-                            reported_errors.add(f"IK Fail (Linear) at {event['line']}")
+                    # Linear / circular: use Jacobian-based move_lin (fast)
+                    # instead of per-step ikine_LM (very slow).
+                    # move_lin returns ndarray of shape (num_steps, 6).
+                    path = move_lin(robot, T_prev, T_target, q_prev, num_steps)
+                    motion_label = "linear"
+                    for q in path:
+                        joint_trajectory.append({"q": q, "motion": motion_label, "dt": dt})
+                    q_prev = path[-1]
                 
                 T_prev = T_target
 

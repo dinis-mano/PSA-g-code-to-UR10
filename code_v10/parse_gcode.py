@@ -30,6 +30,10 @@ def parse_gcode(
     target_rot = SE3.Ry(90, 'deg')  # default: tool tip down (G17 equivalent)
     i_val, j_val = 0.0, 0.0   # default values of circle interpolation
 
+    #  [M06] Tool tracking — must be initialised before the loop
+    current_tool_id = 0   # spindle starts empty
+    pending_tool_id = 0   # set by T-word, consumed by M06
+
     for line_idx, line_content in enumerate(tqdm(gcode_data, desc="Parsing G-code", smoothing=0.1)):
 
         # Stop Command
