@@ -3,8 +3,12 @@ from tqdm import tqdm
 import roboticstoolbox as rtb
 from spatialmath import SE3
 from config import N_INTERP, ACC, VEL, SCALE, OFFSET, MIN_STEPS_PER_METER
-from movements import move_lin                        # fast Jacobian-based linear move
+from movements import move_lin  # fast Jacobian-based linear move
 from tool_change import generate_tool_change_trajectory  # [M06]
+
+# How often (in steps) to re-anchor Jacobian path with a full IK call.
+# Prevents drift accumulating on long linear segments.
+_REANCHOR_INTERVAL = 30
 
 def trajectory(
     robot,
@@ -50,6 +54,7 @@ def trajectory(
                         q_prev,
                         event["from_tool"],
                         event["to_tool"],
+                        q_home=q_home,   # passed so TC can derive safe orientation
                         dt=dt,
                     )
                     joint_trajectory.extend(tc_frames)
@@ -101,14 +106,47 @@ def trajectory(
                 
                 else: # caso seja linear ou circulo
 
-                    # Linear / circular: use Jacobian-based move_lin (fast)
-                    # instead of per-step ikine_LM (very slow).
-                    # move_lin returns ndarray of shape (num_steps, 6).
-                    path = move_lin(robot, T_prev, T_target, q_prev, num_steps)
-                    motion_label = "linear"
-                    for q in path:
-                        joint_trajectory.append({"q": q, "motion": motion_label, "dt": dt})
-                    q_prev = path[-1]
+                    # Linear / circular: Jacobian move_lin with periodic IK
+                    # re-anchor to prevent drift accumulation on long segments.
+                    q_chunk_start = q_prev
+                    T_chunk_start = T_prev
+                    step = 0
+
+                   while step < num_steps:
+                        # Size of next chunk
+                        chunk_end = min(step + _REANCHOR_INTERVAL, num_steps)
+                        chunk_len = chunk_end - step
+ 
+                        # Interpolated target for end of this chunk
+                        s_end   = chunk_end / num_steps
+                        pos_end = T_prev.t + (T_target.t - T_prev.t) * s_end
+                        T_chunk_end = SE3.Trans(pos_end) * target_rot
+ 
+                        # Fast Jacobian path for this chunk
+                        chunk_path = move_lin(
+                            robot, T_chunk_start, T_chunk_end,
+                            q_chunk_start, chunk_len
+                        )
+                        
+                        for q in chunk_path:
+                            joint_trajectory.append({"q": q, "motion": "linear", "dt": dt})
+ 
+                        q_after_jacobian = chunk_path[-1]
+ 
+                        # Re-anchor: correct accumulated Jacobian drift with IK
+                        if chunk_end < num_steps:
+                            sol = robot.ikine_LM(
+                                T_chunk_end, q0=q_after_jacobian, tol=1e-4, ilimit=150
+                            )
+                            q_chunk_start = sol.q if sol.success else q_after_jacobian
+
+                        else:
+                            q_chunk_start = q_after_jacobian
+ 
+                        T_chunk_start = T_chunk_end
+                        step = chunk_end
+
+                    q_prev = q_chunk_start
                 
                 T_prev = T_target
 

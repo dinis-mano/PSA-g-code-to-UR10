@@ -2,15 +2,15 @@
 tool_library.py
 ===============
 Defines the tool magazine (warehouse) and the properties of each tool.
-
+ 
 Coordinate system: robot base frame, metres.
-
+ 
 Warehouse layout (top view):
     The magazine is a linear rack located to the side of the robot.
     Each slot has a known Cartesian position (tool-tip when seated).
     The robot approaches each slot vertically (Z-axis down), picks or
     deposits the tool, and retracts straight up before transiting.
-
+ 
               Base (origin)
                   |
         Y+        |
@@ -24,9 +24,9 @@ Warehouse layout (top view):
                   |   [T1] [T2] [T3] [T4] [T5] [T6]
                   |    y=0.10 → spaced 0.10 m apart, x=0.70
 """
-
+ 
 import numpy as np
-
+ 
 # ---------------------------------------------------------------------------
 # Magazine kinematics
 # ---------------------------------------------------------------------------
@@ -43,10 +43,10 @@ MAGAZINE = {
     "retract_vel": 0.04,
     # Joint-space interpolation steps for fast transits
     "transit_steps": 40,
-    # Joint-space steps for the lift-to-safe-height move
-    "lift_steps": 25,
+    # Joint-space steps for return to q_home at start of tool change
+    "home_steps": 50,
 }
-
+ 
 # ---------------------------------------------------------------------------
 # Tool definitions
 # ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ MAGAZINE = {
 #             (robot base frame, metres). None for the "no tool" entry.
 #   in_slot : whether the tool is currently in the magazine
 #             (becomes False when the robot picks it up, True on deposit)
-
+ 
 TOOLS: dict[int, dict] = {
     # T0 — "no tool" (spindle empty)
     0: {
@@ -72,54 +72,54 @@ TOOLS: dict[int, dict] = {
     # T1 … T6 — physical tools seated in the magazine
     # x = 0.70 m (forward), y spaced 0.10 m apart, z = slot_z
     1: {
-        "name":    "Bull Nose Ø6 mm",
-        "length":  0.010,
+        "name":    "Drill Ø6 mm",
+        "length":  0.082,
         "radius":  0.003,
-        "pos":     [0.200, 0.10, MAGAZINE["slot_z"]],
+        "pos":     [0.70, 0.10, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     2: {
-        "name":    "Bull Nose Ø12 mm",
-        "length":  0.010,
-        "radius":  0.006,
-        "pos":     [0.200, 0.20, MAGAZINE["slot_z"]],
+        "name":    "End Mill Ø8 mm",
+        "length":  0.096,
+        "radius":  0.004,
+        "pos":     [0.70, 0.20, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     3: {
-        "name":    "Flat Ø30 mm",
-        "length":  0.018,
-        "radius":  0.015,
+        "name":    "Ball End Mill Ø6 mm",
+        "length":  0.091,
+        "radius":  0.003,
         "pos":     [0.70, 0.30, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     4: {
-        "name":    "Bull Nose Ø2 mm",
-        "length":  0.010,
+        "name":    "Face Mill Ø25 mm",
+        "length":  0.072,
         "radius":  0.0125,
-        "pos":     [0.200, 0.40, MAGAZINE["slot_z"]],
+        "pos":     [0.70, 0.40, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     5: {
         "name":    "Chamfer Mill 45°",
         "length":  0.085,
         "radius":  0.005,
-        "pos":     [0.200, 0.50, MAGAZINE["slot_z"]],
+        "pos":     [0.70, 0.50, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     6: {
         "name":    "Tapping Head M6",
         "length":  0.110,
         "radius":  0.003,
-        "pos":     [0.200, 0.60, MAGAZINE["slot_z"]],
+        "pos":     [0.70, 0.60, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
 }
-
-
+ 
+ 
 # ---------------------------------------------------------------------------
 # Helper functions
 # ---------------------------------------------------------------------------
-
+ 
 def get_tool(tool_id: int) -> dict:
     """
     Return the tool definition dict for *tool_id*.
@@ -131,8 +131,8 @@ def get_tool(tool_id: int) -> dict:
             f"Available IDs: {list(TOOLS.keys())}"
         )
     return TOOLS[tool_id]
-
-
+ 
+ 
 def slot_positions(tool_id: int) -> tuple[np.ndarray, np.ndarray]:
     """
     Return (approach_pos, slot_pos) for *tool_id* in the magazine.
@@ -146,8 +146,8 @@ def slot_positions(tool_id: int) -> tuple[np.ndarray, np.ndarray]:
     approach_pos = slot_pos.copy()
     approach_pos[2] += MAGAZINE["approach_clearance"]
     return approach_pos, slot_pos
-
-
+ 
+ 
 def list_tools() -> None:
     """Print a formatted table of all tools in the library."""
     print("\n  ┌────┬────────────────────────┬──────────┬──────────┬──────────┐")
@@ -162,3 +162,4 @@ def list_tools() -> None:
             f"  {slot}     │"
         )
     print(  "  └────┴────────────────────────┴──────────┴──────────┴──────────┘")
+ 
