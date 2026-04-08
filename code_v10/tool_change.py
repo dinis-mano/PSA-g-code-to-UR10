@@ -2,7 +2,7 @@
 tool_change.py
 ==============
 Generates a complete joint-space trajectory for an M06 tool change.
-
+ 
 Singularity-free strategy
 --------------------------
 The previous version forced _TC_ORIENT = SE3.Ry(π) (flange straight down),
@@ -13,85 +13,81 @@ The fix: the robot first returns to q_home in joint space (always safe and
 singularity-free), then derives the approach orientation directly from
 FK(q_home).  All subsequent IK calls are seeded from q_home, which keeps
 the solver in the same elbow/shoulder configuration throughout.
-
+ 
 Sequence
 --------
-1.  Lift to safe transit height  (joint interpolation)
+0.  Joint-space return to q_home               (guaranteed safe)
+1.  Lift to safe transit height                 (joint interpolation, q0=q_home)
 2.  [If holding a tool]
-    a. Transit to above return slot  (joint interpolation)
-    b. Slow Cartesian descent into slot  (Cartesian linear, ikine_LM)
-    c. [Release — gripper open / coupling unlocked]
+    a. Transit to above return slot             (joint interpolation, q0=q_home)
+    b. Slow Cartesian descent into slot         (Cartesian, ikine seeded from prev)
+    c. [Release — gripper open / coupling unlock]
     d. Slow Cartesian retract to approach height
-3.  Transit to above pickup slot  (joint interpolation)
-4.  Slow Cartesian descent into pickup slot
-5.  [Grip — gripper close / coupling locked]
-6.  Slow Cartesian retract to approach height
-7.  Lift to safe transit height  (joint interpolation)
-
-Returns
--------
-frames      : list of {"q": ndarray(6,), "motion": "tool_change", "dt": float}
-q_final     : final joint config (used as q_prev for the next move)
-tool_length : length of the newly mounted tool  (for TCP compensation)
+3.  Lift back to transit height
+4.  [If picking up a tool]
+    a. Transit to above pickup slot             (joint interpolation, q0=q_home)
+    b. Slow Cartesian descent into slot
+    c. [Grip — gripper close / coupling lock]
+    d. Slow Cartesian retract to approach height
+5.  Return to safe transit height
 """
-
+ 
 import numpy as np
 from spatialmath import SE3
 from tqdm import tqdm
 from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
-
-
-# Orientation used during tool change: flange Z-axis pointing straight down.
-# Ry(π) maps the original flange Z → world -Z  →  approach from above.
-_TC_ORIENT = SE3.Ry(np.pi)
-
-
+ 
+ 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
+ 
 def _joint_transit(robot, q_from: np.ndarray, T_target: SE3,
-                   n_steps: int, dt: float, q_seed: np.ndarray | None = None)  -> tuple[list[dict], np.ndarray]:
+                   n_steps: int, dt: float,
+                   q_seed: np.ndarray | None = None) -> tuple[list[dict], np.ndarray]:
     """
-    IK once at T_target, then interpolate in joint space.
+    IK once at T_target (seeded from q_seed if given, else q_from),
+    then interpolate in joint space from q_from to that solution.
     Returns (frames, q_arrived).
     """
-    sol = robot.ikine_LM(T_target, q0=seed, tol=1e-4, ilimit=300)
+    seed = q_seed if q_seed is not None else q_from
+    sol  = robot.ikine_LM(T_target, q0=seed, tol=1e-4, ilimit=300)
     if not sol.success:
         tqdm.write(
             f"[Tool Change] WARNING — IK failed for transit to "
             f"{np.round(T_target.t, 3)}.  Skipping step."
         )
         return [], q_from
-
+ 
     path   = np.linspace(q_from, sol.q, n_steps)
     frames = [{"q": q, "motion": "tool_change", "dt": dt} for q in path]
     return frames, sol.q
-
-
+ 
+ 
 def _cartesian_move(robot, q_from: np.ndarray,
                     T_start: SE3, T_end: SE3,
                     vel: float, dt: float,
                     tc_orient,
                     label: str = "move") -> tuple[list[dict], np.ndarray]:
     """
-    Cartesian linear move from T_start to T_end at *vel* (m/s).
+    Cartesian linear move from T_start to T_end at *vel* m/s.
+    Orientation is locked to tc_orient throughout.
     Uses ikine_LM at every step, seeded from the previous solution.
     Returns (frames, q_arrived).
     """
     dist = float(np.linalg.norm(T_end.t - T_start.t))
     if dist < 1e-6:
         return [], q_from
-
+ 
     num_steps = max(3, int(dist / vel / dt))
     q_curr    = q_from.copy()
     frames    = []
-
+ 
     for i in range(num_steps):
         s   = (i + 1) / num_steps
         pos = T_start.t + (T_end.t - T_start.t) * s
-        T_i = SE3.Trans(pos) * _TC_ORIENT
-
+        T_i = SE3.Trans(pos) * tc_orient
+ 
         sol = robot.ikine_LM(T_i, q0=q_curr, tol=1e-4, ilimit=300)
         if sol.success:
             frames.append({"q": sol.q, "motion": "tool_change", "dt": dt})
@@ -101,14 +97,14 @@ def _cartesian_move(robot, q_from: np.ndarray,
                 f"[Tool Change] IK fail during {label} at s={s:.2f} "
                 f"pos={np.round(pos, 3)}"
             )
-
+ 
     return frames, q_curr
-
-
+ 
+ 
 # ---------------------------------------------------------------------------
 # Public interface
 # ---------------------------------------------------------------------------
-
+ 
 def generate_tool_change_trajectory(
     robot,
     q_prev:          np.ndarray,
@@ -136,23 +132,23 @@ def generate_tool_change_trajectory(
     q_final     : ndarray(6,) — joint state after the tool change
     tool_length : float       — TCP Z-offset of the new tool [m]
     """
-    # ------------------------------------------------------------------ setup
     current_tool = get_tool(current_tool_id)
     new_tool     = get_tool(new_tool_id)
-
+ 
     tqdm.write(
         f"\n[M06] Tool change: "
         f"T{current_tool_id:02d} '{current_tool['name']}' → "
         f"T{new_tool_id:02d}  '{new_tool['name']}'"
     )
-
-    transit_z      = MAGAZINE["transit_z"]
-    insert_vel     = MAGAZINE["insert_vel"]
-    retract_vel    = MAGAZINE["retract_vel"]
-    transit_steps  = MAGAZINE["transit_steps"]
-    lift_steps     = MAGAZINE["lift_steps"]
-
+ 
+    transit_z     = MAGAZINE["transit_z"]
+    insert_vel    = MAGAZINE["insert_vel"]
+    retract_vel   = MAGAZINE["retract_vel"]
+    transit_steps = MAGAZINE["transit_steps"]
+    home_steps    = MAGAZINE["home_steps"]
+ 
     all_frames: list[dict] = []
+ 
     # ------------------------------------------------------------------
     # Derive the tool-change approach orientation from FK(q_home).
     # This guarantees no reorientation is needed during the change —
@@ -276,3 +272,4 @@ def generate_tool_change_trajectory(
     )
  
     return all_frames, q_curr, new_tool["length"]
+ 

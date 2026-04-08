@@ -104,15 +104,14 @@ def trajectory(
                         tqdm.write(f"[IK Fail] Rapid at {event['line']} — target: {T_target.t}")  # ← ADD
                         reported_errors.add(f"IK Fail (Rapid) at {event['line']}")
                 
-                else: # caso seja linear ou circulo
-
+                else:
                     # Linear / circular: Jacobian move_lin with periodic IK
                     # re-anchor to prevent drift accumulation on long segments.
                     q_chunk_start = q_prev
                     T_chunk_start = T_prev
                     step = 0
-
-                   while step < num_steps:
+ 
+                    while step < num_steps:
                         # Size of next chunk
                         chunk_end = min(step + _REANCHOR_INTERVAL, num_steps)
                         chunk_len = chunk_end - step
@@ -127,7 +126,6 @@ def trajectory(
                             robot, T_chunk_start, T_chunk_end,
                             q_chunk_start, chunk_len
                         )
-                        
                         for q in chunk_path:
                             joint_trajectory.append({"q": q, "motion": "linear", "dt": dt})
  
@@ -139,15 +137,14 @@ def trajectory(
                                 T_chunk_end, q0=q_after_jacobian, tol=1e-4, ilimit=150
                             )
                             q_chunk_start = sol.q if sol.success else q_after_jacobian
-
                         else:
                             q_chunk_start = q_after_jacobian
  
                         T_chunk_start = T_chunk_end
                         step = chunk_end
-
+ 
                     q_prev = q_chunk_start
-                
+ 
                 T_prev = T_target
 
             status.set_description_str("")  # ← clears the status line when done
