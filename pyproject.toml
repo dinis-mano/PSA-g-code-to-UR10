@@ -1,0 +1,12 @@
+[project]
+name = "psa-g-code-to-ur10"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.4.3",
+    "pyqt6>=6.11.0",
+    "pyqt6-qt6>=6.11.0",
+    "pyqt6-sip>=13.11.1",
+]

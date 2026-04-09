@@ -1,0 +1,17 @@
+run() started
+file_path=C:/Users/joaol/Documents/PSA/Programa/PSA-g-code-to-UR10/gcode_simple.nc
+before import numpy
+after import numpy
+before import roboticstoolbox
+python exception:
+Traceback (most recent call last):
+  File "C:\Users\joaol\Documents\PSA\Programa\PSA-g-code-to-UR10\code_v10\worker.py", line 48, in run
+    import roboticstoolbox as rtb
+  File "C:\Users\joaol\Documents\PSA\Programa\PSA-g-code-to-UR10\.venv\Lib\site-packages\roboticstoolbox\__init__.py", line 5, in <module>
+    from roboticstoolbox.mobile import *
+  File "C:\Users\joaol\Documents\PSA\Programa\PSA-g-code-to-UR10\.venv\Lib\site-packages\roboticstoolbox\mobile\__init__.py", line 37, in <module>
+    from roboticstoolbox.mobile.EKF import EKF
+  File "C:\Users\joaol\Documents\PSA\Programa\PSA-g-code-to-UR10\.venv\Lib\site-packages\roboticstoolbox\mobile\EKF.py", line 9, in <module>
+    from scipy import integrate, randn
+ImportError: cannot import name 'randn' from 'scipy' (C:\Users\joaol\Documents\PSA\Programa\PSA-g-code-to-UR10\.venv\Lib\site-packages\scipy\__init__.py)
+
