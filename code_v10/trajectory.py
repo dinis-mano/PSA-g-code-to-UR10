@@ -2,7 +2,7 @@ import numpy as np
 from tqdm import tqdm
 import roboticstoolbox as rtb
 from spatialmath import SE3
-from config import N_INTERP, ACC, VEL, SCALE, OFFSET, MIN_STEPS_PER_METER
+from config import N_INTERP, ACC, VEL, SCALE, OFFSET, TOOL_LENGTH
 
 def trajectory(
     robot,
@@ -15,6 +15,28 @@ def trajectory(
     offset:      tuple = OFFSET,
     ):
 
+    joint_trajectory = []
+    q_prev = q_home.copy()
+    T_prev = robot.fkine(q_prev)
+    reported_errors = set()
+    dt = 0.02
+
+    # --- Mover da posição inicial para home ---
+    # Calcular IK para a posição offset (tip no offset)
+    T_offset = SE3.Trans(np.array(offset)) * SE3.Rx(np.pi / 2)  # orientação neutra na posição offset
+    sol_offset = robot.ikine_LM(T_offset, q0=q_home)
+
+    if sol_offset.success:
+        # Começar na posição offset
+        q_start = sol_offset.q
+        # Interpolar da posição offset para q_home
+        path = np.linspace(q_start, q_home, N_interp)
+        for q in path:
+            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
+            joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
+    else:
+        tqdm.write("[Warning] Could not solve IK for offset start position — starting from home directly.")
+
     # -- 3. Solving trajectory (IK with Speed/Acc Limits) --
     joint_trajectory = []
     q_prev = q_home.copy()
@@ -25,13 +47,17 @@ def trajectory(
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
             for event in pbar:
-                status.set_description_str(f"[Solving] Line {event['line']} | {event.get('motion', '-')} | pos: {event.get('pos', '-')}")
+                # Print [Solving] line
+                pos = event.get('pos', '-')
+                pos_str = f"[{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}]" if isinstance(pos, np.ndarray) else str(pos)
+                status.set_description_str(f"[Solving] Line {event['line']} | {event.get('motion', '-')} | pos: {pos_str}")
         
                 if event["type"] == "home":
-                    # Move back to q_home using joint interpolation
                     path = np.linspace(q_prev, q_home, N_interp)
                     for q in path:
-                        joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt})
+                        for q in path:
+                            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
+                            joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
                     q_prev = q_home.copy()
                     T_prev = robot.fkine(q_prev)
                     continue
@@ -51,8 +77,7 @@ def trajectory(
                 t_move = dist / vel
                 num_steps = max(
                     2,
-                    int(t_move / dt),
-                    int(dist * MIN_STEPS_PER_METER)   # ← guarantees enough steps for long lines
+                    int(t_move / dt)
                 )
                 
                 if event["motion"] == "rapid":
@@ -60,31 +85,28 @@ def trajectory(
                     if sol.success:
                         path = np.linspace(q_prev, sol.q, num_steps)
                         for q in path:
-                            joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt})
+                            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
+                            joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
                         q_prev = sol.q
-                    else:
-                        tqdm.write(f"[IK Fail] Rapid at {event['line']} — target: {T_target.t}")  # ← ADD
-                        reported_errors.add(f"IK Fail (Rapid) at {event['line']}")
-                
-                else: # caso seja linear ou circulo
 
-                    # Linear move with locked orientation
+                else:
                     start_pos = T_prev.t
-                    end_pos = wp_meters
-                    
+                    end_pos   = T_target.t
+
                     for i in range(num_steps):
-                        s = i / (num_steps - 1)
+                        s = i / max(num_steps - 1, 1)
                         interp_pos = start_pos + (end_pos - start_pos) * s
+ 
                         T_step = SE3.Trans(interp_pos) * target_rot
+                        sol = robot.ikine_LM(T_step, q0=q_prev, tol=1e-4, ilimit=100)
                         
-                        # Using current q_prev as seed prevents the wrist from spinning sideways
-                        sol = robot.ikine_LM(T_step, q0=q_prev)
                         if sol.success:
-                            joint_trajectory.append({"q": sol.q, "motion": "linear", "dt": dt})
+                            tip = (robot.fkine(sol.q) * SE3.Tx(TOOL_LENGTH)).t  # ← sol.q, não q
+                            joint_trajectory.append({"q": sol.q, "motion": event["motion"], "dt": dt, "tip": tip})
                             q_prev = sol.q
                         else:
                             reported_errors.add(f"IK Fail (Linear) at {event['line']}")
-                
+
                 T_prev = T_target
 
             status.set_description_str("")  # ← clears the status line when done
