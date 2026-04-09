@@ -1,6 +1,5 @@
 import re
 import numpy as np
-import roboticstoolbox as rtb
 from tqdm import tqdm
 from spatialmath import SE3
 from open_file import read_gcode_file
@@ -11,16 +10,26 @@ BACKEND_SWIFT  = "swift"
 BACKEND_RTDE   = "rtde"
 BACKEND_SCRIPT = "script"
 
+
 def parse_gcode(
     robot,
-    filename:    str,
-    vel:         float = VEL,
-    N_arc:       float = N_ARC,
-    dry_run = False,
-    ):
-    
+    filename,
+    vel=VEL,
+    N_arc=N_ARC,
+    dry_run=False,
+    progress_callback=None,
+    message_callback=None,
+    stop_callback=None,
+):
+    def log(msg: str) -> None:
+        if message_callback is not None:
+            message_callback(msg)
+        else:
+            tqdm.write(msg)
+
     gcode_data = read_gcode_file(filename)
     current_position, previous_position = np.zeros(3), np.zeros(3)
+    total_lines = len(gcode_data)
     stop_code = False
     unknown_codes, raw_events = [], []
     errors = 0
@@ -32,14 +41,20 @@ def parse_gcode(
 
     for line_idx, line_content in enumerate(tqdm(gcode_data, desc="Parsing G-code", smoothing=0.1)):
 
+        if stop_callback is not None and stop_callback():
+            log("[Info] Parsing stopped by user.")
+            break
+
         # Stop Command
-        if stop_code: break
+        if stop_code:
+            break
 
         # Remove extra Spaces
         line = line_content.strip()
 
         # Remove Comments
-        if not line or line.startswith(("%", "(", "O")): continue
+        if not line or line.startswith(("%", "(", "O")):
+            continue
         if ";" in line: line = line[:line.index(";")]
         line = re.sub(r'\(.*?\)', '', line).strip()
         if not line: continue
@@ -48,6 +63,9 @@ def parse_gcode(
 
         # Get Line number & commands (command)
         n_val = next((p for p in line_parts if p.startswith("N")), f"Line {line_idx+1}")
+        if progress_callback is not None:
+            progress_callback(line_idx + 1, total_lines, current_position.copy())
+
         line_parts = [command for command in line_parts if not command.startswith("N")]
 
         for command in line_parts:
@@ -73,35 +91,42 @@ def parse_gcode(
             # Metric/Inperial Coordenates
             if command in ("G20"):
                 imperic_values = True
-                if INFO: tqdm.write(f"[Info] {n_val}: Modo polegadas ativado (G20)")
+                if INFO:
+                    log(f"[Info] {n_val}: Modo polegadas ativado (G20)")
                 continue
             if command in ("G21"):
                 imperic_values = False
-                if INFO: tqdm.write(f"[Info] {n_val}: Modo métrico ativado (G21) — posições serão convertidas para polegadas")
+                if INFO:
+                    log(f"[Info] {n_val}: Modo métrico ativado (G21) — posições serão convertidas para polegadas")
                 continue
             
             # Work plane (Tip Rotation)
             if command in ("G17",):
                 target_rot = SE3.Ry(90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane XY selected (G17) — tool tip down")
+                if INFO:
+                    log(f"[Info] {n_val}: Plane XY selected (G17) — tool tip down")
                 continue
             if command in ("G18",):
                 target_rot = SE3.Rx(90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane XZ selected (G18) — tool tip forward")
+                if INFO:
+                    log(f"[Info] {n_val}: Plane XZ selected (G18) — tool tip forward")
                 continue
             if command in ("G19",):
                 target_rot = SE3.Rz(-90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane YZ selected (G19) — tool tip sideways")
+                if INFO:
+                    log(f"[Info] {n_val}: Plane YZ selected (G19) — tool tip sideways")
                 continue
             
             # Position method
             if command in ("G90",):
                 incremental_mode = False
-                if INFO: tqdm.write(f"[Info] {n_val}: Absolute positioning (G90)")
+                if INFO:
+                    log(f"[Info] {n_val}: Absolute positioning (G90)")
                 continue
             if command in ("G91",):
                 incremental_mode = True
-                if INFO: tqdm.write(f"[Info] {n_val}: Incremental positioning (G91)")
+                if INFO:
+                    log(f"[Info] {n_val}: Incremental positioning (G91)")
                 continue
 
             # Fator de conversão: 1 polegada = 25.4 mm
@@ -136,18 +161,19 @@ def parse_gcode(
                         vel = VEL
                     else:
                         vel = float(command[1:])/1000
-                    
-                    if INFO: tqdm.write(f"[Info] {n_val}: Velocity updated to {float(command[1:])/1000} m/s '{command}'")
+
+                    if INFO:
+                        log(f"[Info] {n_val}: Velocity updated to {float(command[1:]) / 1000} m/s '{command}'")
 
                 # Controlo da arvore (para corte, como tal inutil)
                 case "S": 
-                    tqdm.write(f"[Warning] {n_val}: Machine does not have a spindle. Ignoring command '{command}'")
+                    log(f"[Warning] {n_val}: Machine does not have a spindle. Ignoring command '{command}'")
                 case "M":
                     if int(command[1:]) in (3, 4, 5):
-                        tqdm.write(f"[Warning] {n_val}: Machine does not have a spindle. Ignoring command '{command}'")
+                        log(f"[Warning] {n_val}: Machine does not have a spindle. Ignoring command '{command}'")
 
                 case _:
-                    tqdm.write(f"[Error] {n_val}: Unknown G-code token '{command}'")
+                    log(f"[Error] {n_val}: Unknown G-code token '{command}'")
                     errors += 1
                     if command not in unknown_codes: 
                         unknown_codes.append(command)
