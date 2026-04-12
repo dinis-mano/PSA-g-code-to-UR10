@@ -18,3 +18,7 @@ MIN_TRAJ_SIZE :float = 0.001
 GRIPPER_LENGTH: float = 0.10112  # m
 TOOL_LENGTH = 0.12931  # m
 TOOL_RADIUS = 0.010  # m
+
+
+RENDER_EVERY   :int   = 3
+COALESCE_ANGLE :float = 3.0
