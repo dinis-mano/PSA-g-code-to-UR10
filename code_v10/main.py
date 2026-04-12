@@ -6,7 +6,7 @@ from parse_gcode import parse_gcode
 from trajectory import trajectory
 from swift_viewer import viewer
 from spatialmath import SE3
-from config import Q_HOME, OFFSET, VEL, N_INTERP, SCALE, ACC, TOOL_LENGTH
+from config import Q_HOME, OFFSET, VEL, N_INTERP, SCALE, ACC, GRIPPER_LENGTH, TOOL_LENGTH
 
 
 if __name__ == "__main__":
@@ -20,7 +20,9 @@ if __name__ == "__main__":
     offset = OFFSET                         
     ee = robot.ee_links[0]
     q_home = np.array(Q_HOME)
-    robot.tool = SE3.Tx(TOOL_LENGTH)
+
+    # Definir ferramenta
+    robot.tool = SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH)
 
     result = parse_gcode(
         robot,

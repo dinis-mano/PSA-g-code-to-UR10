@@ -5,7 +5,7 @@ import swift
 import spatialgeometry as sg
 import time
 from websockets.exceptions import ConnectionClosedOK
-from config import MIN_TRAJ_SIZE
+from config import MIN_TRAJ_SIZE, GRIPPER_LENGTH, TOOL_LENGTH, TOOL_RADIUS
 
 
 def viewer(robot, q_home, joint_trajectory):
@@ -20,7 +20,7 @@ def viewer(robot, q_home, joint_trajectory):
     env.launch(realtime=True)
     env.add(robot)
     robot.q = q_home
-    env.step(0.1)
+    env.step(0)
 
     if choice == "2":
         _predraw(env, robot, q_home, joint_trajectory)
@@ -51,9 +51,13 @@ def _progressive(env, robot, q_home, joint_trajectory):
     RENDER_EVERY = 3
     prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
 
-    # Criar cilindro da ferramenta uma vez
-    tool_cyl = sg.Cylinder(radius=0.0295, length=0.10112, color=[0.7, 0.7, 0.7])
+    # Criar o Tool Holder
+    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
     env.add(tool_cyl)
+
+    # Criar Ferrameta
+    tip_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=TOOL_LENGTH, color=[0.2, 0.2, 0.8])
+    env.add(tip_cyl)
 
     try:
         t_wall = time.perf_counter()
@@ -61,16 +65,30 @@ def _progressive(env, robot, q_home, joint_trajectory):
         for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
             robot.q = frame["q"]
             tip = frame["tip"]
+            
+            # Draw movement lines
+            if np.linalg.norm(tip - prev_tip) > 0.003: #threshold distsnce for line draw
+                # red color for rapid and blue for others
+                if frame["motion"] == "rapid":
+                    color = [1.0, 0.0, 0.0, 0.3]
+                else:
+                    color = [0.0, 0.4, 1.0, 1.0]
 
-            if np.linalg.norm(tip - prev_tip) > 0.003:
-                color = [1.0, 0.0, 0.0, 0.3] if frame["motion"] == "rapid" else [0.0, 0.4, 1.0, 1.0]
                 draw_segment(env, prev_tip, tip, color)
                 prev_tip = tip.copy()
 
+            # Draw only ever "RENDER_EVERY" frame
             if i % RENDER_EVERY == 0:
+                # Posição do gripper
                 T_tcp = robot.fkine(robot.q)  # já inclui o tool offset → ponta do cilindro
-                T_cyl_center = T_tcp * SE3.Tx(0.10112/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
-                tool_cyl.T = T_cyl_center
+                
+                # Posição do Tool holder
+                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
+                tool_cyl.T = T_gripper_center
+
+                # Posição da Tool
+                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH / 2) * SE3.Ry(np.pi / 2)
+                tip_cyl.T = T_tool_center
                 env.step(frame["dt"] * RENDER_EVERY)
 
             if env.realtime:
@@ -99,11 +117,13 @@ def _hold(env):
     except (KeyboardInterrupt, ConnectionClosedOK):
         tqdm.write("Viewer closed.")
 
-
+# Draw line (arrow with head=0)
 def draw_segment(env, p1, p2, color):
+    # rearange p1 & p2 to np.array
     p1, p2 = np.array(p1), np.array(p2)
     diff   = p2 - p1
     length = np.linalg.norm(diff)
+    # Dont draw if too small 
     if length < 1e-6:
         return
 

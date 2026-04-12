@@ -2,7 +2,7 @@ import numpy as np
 from tqdm import tqdm
 import roboticstoolbox as rtb
 from spatialmath import SE3
-from config import N_INTERP, ACC, VEL, SCALE, OFFSET, TOOL_LENGTH
+from config import N_INTERP, ACC, VEL, SCALE, OFFSET, GRIPPER_LENGTH, TOOL_LENGTH
 
 def trajectory(
     robot,
@@ -32,7 +32,7 @@ def trajectory(
         # Interpolar da posição offset para q_home
         path = np.linspace(q_start, q_home, N_interp)
         for q in path:
-            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
+            tip = robot.fkine(q).t
             joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
     else:
         tqdm.write("[Warning] Could not solve IK for offset start position — starting from home directly.")
@@ -51,16 +51,6 @@ def trajectory(
                 pos = event.get('pos', '-')
                 pos_str = f"[{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}]" if isinstance(pos, np.ndarray) else str(pos)
                 status.set_description_str(f"[Solving] Line {event['line']} | {event.get('motion', '-')} | pos: {pos_str}")
-        
-                if event["type"] == "home":
-                    path = np.linspace(q_prev, q_home, N_interp)
-                    for q in path:
-                        for q in path:
-                            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
-                            joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
-                    q_prev = q_home.copy()
-                    T_prev = robot.fkine(q_prev)
-                    continue
 
                 # Standard movement logic
                 wp_meters = event["pos"] * scale + offset
@@ -79,17 +69,25 @@ def trajectory(
                     2,
                     int(t_move / dt)
                 )
-                
-                if event["motion"] == "rapid":
+                if event["type"] == "home":
+                    path = np.linspace(q_prev, q_home, N_interp)
+                    for q in path:
+                        tip = (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH)).t
+                        joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
+                    q_prev = q_home.copy()
+                    T_prev = robot.fkine(q_prev)
+                    continue
+
+                elif event["motion"] == "rapid":
                     sol = robot.ikine_LM(T_target, q0=q_prev)
                     if sol.success:
                         path = np.linspace(q_prev, sol.q, num_steps)
                         for q in path:
-                            tip = (robot.fkine(q) * SE3.Tx(TOOL_LENGTH)).t
+                            tip = (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH)).t
                             joint_trajectory.append({"q": q, "motion": "rapid", "dt": dt, "tip": tip})
                         q_prev = sol.q
 
-                else:
+                else: #For linear and circular motion
                     start_pos = T_prev.t
                     end_pos   = T_target.t
 
@@ -101,7 +99,7 @@ def trajectory(
                         sol = robot.ikine_LM(T_step, q0=q_prev, tol=1e-4, ilimit=100)
                         
                         if sol.success:
-                            tip = (robot.fkine(sol.q) * SE3.Tx(TOOL_LENGTH)).t  # ← sol.q, não q
+                            tip = (robot.fkine(sol.q) * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH)).t  # ← sol.q, não q
                             joint_trajectory.append({"q": sol.q, "motion": event["motion"], "dt": dt, "tip": tip})
                             q_prev = sol.q
                         else:

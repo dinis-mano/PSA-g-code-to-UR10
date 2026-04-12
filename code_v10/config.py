@@ -15,4 +15,6 @@ N_ARC       :int   = 20
 MIN_TRAJ_SIZE :float = 0.001
 
 # Tool compensation
-TOOL_LENGTH: float = 0.10112  # m
+GRIPPER_LENGTH: float = 0.10112  # m
+TOOL_LENGTH = 0.12931  # m
+TOOL_RADIUS = 0.010  # m
