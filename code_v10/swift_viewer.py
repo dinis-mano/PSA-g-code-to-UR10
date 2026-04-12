@@ -16,21 +16,7 @@ from config import (
 # ---------------------------------------------------------------------------
  
 class SegmentCoalescer:
-    """
-    Merges consecutive near-collinear, same-motion segments into a single Arrow.
- 
-    WHY THIS MATTERS
-    ----------------
-    Swift serialises the full scene state over WebSocket on every env.step().
-    Each sg.Arrow is a permanent scene object, so as they accumulate the
-    payload grows and rendering slows progressively.  A typical straight-line
-    G-code move is broken into dozens of IK sub-steps; without coalescing that
-    becomes dozens of arrows.  With coalescing it becomes one.
- 
-    NO APPROXIMATION — the robot still executes every IK-solved joint config;
-    only the *drawn* lines are simplified.
-    """
- 
+
     def __init__(self, env: swift.Swift,
                  angle_threshold_deg: float = COALESCE_ANGLE,
                  flush_every: int = 300):
@@ -106,9 +92,8 @@ class SegmentCoalescer:
 def viewer(robot, q_home, joint_trajectory):
     print("\nVisualization mode:")
     print("  [1] Progressive — draw path as robot moves  (may slow for long paths)")
-    print("  [2] Pre-draw    — draw full path, then hold (no robot animation)")
-    print("  [3] Hybrid      — draw full path first, then animate robot  [recommended]")
-    choice = input("Select [1/2/3]: ").strip()
+    print("  [2] Pre-draw    — draw full path first, then animate robot  [recommended]")
+    choice = input("Select [1/2]: ").strip()
  
     env = swift.Swift()
     env.launch(realtime=True)
@@ -117,37 +102,14 @@ def viewer(robot, q_home, joint_trajectory):
     env.step(0)
  
     if choice == "2":
-        _predraw(env, robot, q_home, joint_trajectory)
-    elif choice == "3":
         _hybrid(env, robot, q_home, joint_trajectory)
     else:
         time.sleep(2)
         _progressive(env, robot, q_home, joint_trajectory)
  
- 
+
 # ---------------------------------------------------------------------------
-# Mode 2 — pre-draw only
-# ---------------------------------------------------------------------------
- 
-def _predraw(env, robot, q_home, joint_trajectory):
-    """Draw the complete coalesced trajectory without animating the robot."""
-    prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
-    coalescer = SegmentCoalescer(env)
- 
-    for frame in tqdm(joint_trajectory, desc="Drawing trajectory", smoothing=0.1):
-        tip = frame["tip"]
-        if np.linalg.norm(tip - prev_tip) > MIN_TRAJ_SIZE:
-            color = _motion_color(frame["motion"])
-            coalescer.add(prev_tip, tip, color, frame["motion"])
-            prev_tip = tip.copy()
- 
-    coalescer.close()
-    tqdm.write(f"Trajectory drawn — {coalescer.segment_count} merged segments.")
-    _hold(env)
- 
- 
-# ---------------------------------------------------------------------------
-# Mode 3 — hybrid (recommended)
+# Mode 2 — pre-draw (recommended)
 # ---------------------------------------------------------------------------
  
 def _hybrid(env, robot, q_home, joint_trajectory):
@@ -159,7 +121,7 @@ def _hybrid(env, robot, q_home, joint_trajectory):
     same cost throughout playback — the progressive slowdown is eliminated.
     """
     # ── Phase 1 ──────────────────────────────────────────────────────────────
-    tqdm.write("\nPhase 1/2 — pre-drawing trajectory…")
+    tqdm.write("\nPre-drawing trajectory")
     prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
     coalescer = SegmentCoalescer(env)
  
@@ -170,11 +132,8 @@ def _hybrid(env, robot, q_home, joint_trajectory):
             coalescer.add(prev_tip, tip, color, frame["motion"])
             prev_tip = tip.copy()
  
-    coalescer.close()
-    tqdm.write(f"  → {coalescer.segment_count} merged segments in scene.")
- 
     # ── Phase 2 ──────────────────────────────────────────────────────────────
-    tqdm.write("Phase 2/2 — animating robot…")
+    tqdm.write("Animating robot")
     time.sleep(1)
     _animate_robot(env, robot, joint_trajectory)
  
@@ -286,8 +245,11 @@ def _animate_robot(env, robot, joint_trajectory):
 # Helpers
 # ---------------------------------------------------------------------------
  
-def _motion_color(motion: str) -> list:
-    return [1.0, 0.0, 0.0, 0.3] if motion == "rapid" else [0.0, 0.4, 1.0, 1.0]
+def _motion_color(motion: str) -> list: 
+    if motion == "rapid":
+        return [1.0, 0.0, 0.0, 0.3] # Red for Rapid
+    else:
+        return [0.0, 0.4, 1.0, 1.0] # Blue for Normal
  
  
 def _hold(env):

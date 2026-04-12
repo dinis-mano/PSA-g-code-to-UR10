@@ -1,5 +1,5 @@
 # Console
-INFO        :bool  = False   # Show [Info] on the Console
+INFO        :bool  = True   # Show [Info] on the Console
 
 # Robot
 Q_HOME             = [0, -1.5708, 1.5708, -1.5708, -1.5708, 0]
@@ -19,6 +19,7 @@ GRIPPER_LENGTH: float = 0.10112  # m
 TOOL_LENGTH = 0.12931  # m
 TOOL_RADIUS = 0.010  # m
 
+REORIENT_VEL   :float = 0.5  # rad/s — angular speed for G17/G18/G19 wrist rotation
 
 RENDER_EVERY   :int   = 3
 COALESCE_ANGLE :float = 3.0

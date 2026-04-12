@@ -39,6 +39,45 @@ def trajectory(
                     f"{event.get('motion', '-')} | pos: {pos_str}"
                 )
  
+                # ── Reorient event (G17/G18/G19 plane change) ────────────────
+                # The tool tip must stay fixed in space while the wrist rotates.
+                # Because robot.tool already places the TCP at the physical tip,
+                # we build T_target with T_prev's translation (= current tip XYZ)
+                # and the new rotation.  SLERP between T_prev and T_target then
+                # pivots exactly around the tip — no tip movement at any sub-step.
+                if event["type"] == "reorient":
+                    T_target = SE3.Trans(T_prev.t) * event["rot"]
+
+                    # Number of steps from rotation angle + angular velocity
+                    R_diff   = T_prev.R.T @ T_target.R
+                    cos_val  = np.clip((np.trace(R_diff) - 1) / 2, -1.0, 1.0)
+                    angle    = float(np.arccos(cos_val))
+                    if angle < 1e-4:
+                        T_prev = T_target
+                        continue
+
+                    from config import REORIENT_VEL
+                    num_steps = max(2, int(angle / REORIENT_VEL / dt))
+
+                    for i in range(num_steps):
+                        s      = i / max(num_steps - 1, 1)
+                        T_step = T_prev.interp(T_target, s)
+                        sol    = robot.ikine_LM(T_step, q0=q_prev, tol=1e-4, ilimit=100)
+                        if sol.success:
+                            tip = (robot.fkine(sol.q) * tool_offset).t
+                            joint_trajectory.append(
+                                {"q": sol.q, "motion": "reorient",
+                                 "dt": dt, "tip": tip}
+                            )
+                            q_prev = sol.q
+                        else:
+                            reported_errors.add(
+                                f"IK Fail (Reorient) at {event['line']}"
+                            )
+
+                    T_prev = T_target
+                    continue
+
                 # ── Home event ───────────────────────────────────────────────
                 if event["type"] == "home":
                     path = np.linspace(q_prev, q_home, N_interp)

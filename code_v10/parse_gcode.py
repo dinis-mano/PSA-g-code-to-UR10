@@ -4,7 +4,7 @@ import roboticstoolbox as rtb
 from tqdm import tqdm
 from spatialmath import SE3
 from open_file import read_gcode_file
-from config import VEL, N_ARC, INFO, RAPID_VEL
+from config import VEL, N_ARC, INFO, RAPID_VEL, REORIENT_VEL
 
 # -- Backend constants --
 BACKEND_SWIFT  = "swift"
@@ -24,10 +24,11 @@ def parse_gcode(
     stop_code = False
     unknown_codes, raw_events = [], []
     errors = 0
-    modal_motion = None
-    imperic_values = False
+    modal_motion = None       # type of movement: G00 - rapid, G01 - linear, [G02, G03] - circular
+    imperic_values = False    # metric (default), imperial
     incremental_mode = False  # G90 = absolute (default), G91 = incremental
-    target_rot = SE3.Ry(90, 'deg')  # default: tool tip down (G17 equivalent)
+    target_rot   = SE3.Ry(90, 'deg')  # default: tool tip down (G17 equivalent)
+    current_plane = "G17"              # tracks the active work plane
     i_val, j_val = 0.0, 0.0   # default values of circle interpolation
 
     for line_idx, line_content in enumerate(tqdm(gcode_data, desc="Parsing G-code", smoothing=0.1)):
@@ -81,17 +82,28 @@ def parse_gcode(
                 continue
             
             # Work plane (Tip Rotation)
+            # Emit a "reorient" event only when the plane actually changes so
+            # trajectory.py can rotate the wrist in-place (tip stays fixed).
             if command in ("G17",):
-                target_rot = SE3.Ry(90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane XY selected (G17) — tool tip down")
+                if current_plane != "G17":
+                    current_plane = "G17"
+                    target_rot = SE3.Ry(90, 'deg')
+                    raw_events.append({"type": "reorient", "rot": target_rot, "line": n_val})
+                    if INFO: tqdm.write(f"[Info] {n_val}: Plane XY selected (G17) — tool tip down")
                 continue
             if command in ("G18",):
-                target_rot = SE3.Rx(90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane XZ selected (G18) — tool tip forward")
+                if current_plane != "G18":
+                    current_plane = "G18"
+                    target_rot = SE3.Rx(90, 'deg')
+                    raw_events.append({"type": "reorient", "rot": target_rot, "line": n_val})
+                    if INFO: tqdm.write(f"[Info] {n_val}: Plane XZ selected (G18) — tool tip forward")
                 continue
             if command in ("G19",):
-                target_rot = SE3.Rz(-90, 'deg')
-                if INFO: tqdm.write(f"[Info] {n_val}: Plane YZ selected (G19) — tool tip sideways")
+                if current_plane != "G19":
+                    current_plane = "G19"
+                    target_rot = SE3.Rz(-90, 'deg')
+                    raw_events.append({"type": "reorient", "rot": target_rot, "line": n_val})
+                    if INFO: tqdm.write(f"[Info] {n_val}: Plane YZ selected (G19) — tool tip sideways")
                 continue
             
             # Position method
