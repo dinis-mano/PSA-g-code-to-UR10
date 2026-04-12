@@ -248,6 +248,8 @@ def _animate_robot(env, robot, joint_trajectory):
 def _motion_color(motion: str) -> list: 
     if motion == "rapid":
         return [1.0, 0.0, 0.0, 0.3] # Red for Rapid
+    elif "motion" == "tool_change":
+        return [1.0, 0.55, 0.0, 0.8]  # RGBA orange
     else:
         return [0.0, 0.4, 1.0, 1.0] # Blue for Normal
  

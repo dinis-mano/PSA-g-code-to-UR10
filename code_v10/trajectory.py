@@ -1,9 +1,9 @@
 import numpy as np
 from tqdm import tqdm
 from spatialmath import SE3
-from config import N_INTERP, ACC, VEL, SCALE, OFFSET, GRIPPER_LENGTH, TOOL_LENGTH
- 
- 
+from config import N_INTERP, ACC, VEL, SCALE, OFFSET, MIN_STEPS_PER_METER
+from tool_change import generate_tool_change_trajectory  # [M06]
+
 def trajectory(
     robot,
     raw_events,
@@ -13,7 +13,8 @@ def trajectory(
     vel:         float = VEL,
     scale:       float = SCALE,
     offset:      tuple = OFFSET,
-):
+    ):
+
     joint_trajectory = []
     q_prev = q_home.copy()
     T_prev = robot.fkine(q_prev)
@@ -25,6 +26,9 @@ def trajectory(
     # Pre-compute the tool-tip SE3 offset (constant)
     tool_offset = SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH)
  
+    # [M06] Active tool state
+    current_tool_id = 0
+    tool_length     = 0.0
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
             for event in pbar:
@@ -89,9 +93,39 @@ def trajectory(
                     q_prev = q_home.copy()
                     T_prev = T_home
                     continue
- 
-                # ── Target pose ──────────────────────────────────────────────
-                wp_meters  = event["pos"] * scale + np.asarray(offset)
+
+                # --------------------------------------------------------
+                # [M06] Tool change
+                # tool_change.py always returns q_home as q_tc_end, so the
+                # bridge below is a no-op (linspace from q_home to q_home).
+                # It is kept as a safety net.
+                # --------------------------------------------------------
+                if event["type"] == "tool_change":
+                    tc_frames, q_tc_end, new_length = generate_tool_change_trajectory(
+                        robot,
+                        q_prev,
+                        event["from_tool"],
+                        event["to_tool"],
+                        q_home=q_home,
+                        dt=dt,
+                    )
+                    joint_trajectory.extend(tc_frames)
+
+                    # Safety bridge (no-op when tool_change.py returns q_home)
+                    bridge = np.linspace(q_tc_end, q_home, N_interp)
+                    for q in bridge:
+                        joint_trajectory.append({"q": q, "motion": "tool_change", "dt": dt})
+
+                    q_prev          = q_home.copy()
+                    T_prev          = robot.fkine(q_prev)
+                    current_tool_id = event["to_tool"]
+                    tool_length     = new_length
+                    continue
+
+                # --------------------------------------------------------
+                # All motion events (rapid, linear, circular)
+                # --------------------------------------------------------
+                wp_meters  = event["pos"] * scale + offset
                 target_rot = event["rot"]
                 T_target   = SE3.Trans(wp_meters) * target_rot
  
