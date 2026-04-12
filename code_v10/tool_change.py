@@ -42,7 +42,7 @@ from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
  
 # Vertical approach: flange Z-axis points straight down into the slot.
 # SE3.Ry(π) rotates the world Z column to [0,0,-1] in flange frame.
-_TC_ORIENT = SE3.Ry(np.pi)
+_TC_ORIENT = SE3.Ry(np.pi/2)
  
  
 # ---------------------------------------------------------------------------
@@ -239,4 +239,26 @@ def generate_tool_change_trajectory(
         f"[M06]   ✓ Tool change complete — "
         f"TCP offset = {new_tool['length']*1000:.1f} mm\n"
     )
+
+    # ------------------------------------------------------------------
+    # STEP 6 — Return to q_home in joint space (no IK, no orientation flip)
+    # ------------------------------------------------------------------
+    # This is the critical step. The TC pose has joint-4 ≈ +90° while q_home
+    # has joint-4 = -90°.  If we return this TC pose to trajectory.py and
+    # it tries to bridge to q_home, the 180° wrist rotation is visible as the
+    # "unnecessary rotation."  By doing the return HERE, the motion is part
+    # of the tool change animation (orange) and q_tc_end == q_home, so the
+    # first machining IK is seeded cleanly.
+    # ------------------------------------------------------------------
+    tqdm.write("[M06]   ↩ Returning to q_home after tool change ...")
+    path = np.linspace(q_curr, q_home, home_steps)
+    all_frames.extend({"q": q, "motion": "tool_change", "dt": dt} for q in path)
+    q_curr = q_home.copy()
+ 
+    tqdm.write(
+        f"[M06]   ✓ Tool change complete — "
+        f"TCP offset = {new_tool['length']*1000:.1f} mm\n"
+    )
+ 
+    # q_curr is now exactly q_home
     return all_frames, q_curr, new_tool["length"]

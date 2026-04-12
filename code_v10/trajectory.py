@@ -48,6 +48,9 @@ def trajectory(
 
                 # --------------------------------------------------------
                 # [M06] Tool change
+                # tool_change.py always returns q_home as q_tc_end, so the
+                # bridge below is a no-op (linspace from q_home to q_home).
+                # It is kept as a safety net.
                 # --------------------------------------------------------
                 if event["type"] == "tool_change":
                     tc_frames, q_tc_end, new_length = generate_tool_change_trajectory(
@@ -60,10 +63,7 @@ def trajectory(
                     )
                     joint_trajectory.extend(tc_frames)
 
-                    # After the tool change the robot is somewhere near the
-                    # magazine in TC orientation.  Bridge back to q_home in
-                    # joint space so the first machining IK is always seeded
-                    # from a known, singularity-free configuration.
+                    # Safety bridge (no-op when tool_change.py returns q_home)
                     bridge = np.linspace(q_tc_end, q_home, N_interp)
                     for q in bridge:
                         joint_trajectory.append({"q": q, "motion": "tool_change", "dt": dt})
@@ -99,12 +99,10 @@ def trajectory(
                     int(dist * MIN_STEPS_PER_METER),
                 )
 
-                # IK once → joint-space interpolation for all move types.
-                # Seeded from q_prev (always IK-corrected → no drift).
                 sol = robot.ikine_LM(T_target, q0=q_prev, tol=1e-4, ilimit=200)
                 if sol.success:
                     path  = np.linspace(q_prev, sol.q, num_steps)
-                    label = event["motion"]  # "rapid" | "linear" | "circular"
+                    label = event["motion"]
                     for q in path:
                         joint_trajectory.append({"q": q, "motion": label, "dt": dt})
                     q_prev = sol.q
