@@ -113,6 +113,13 @@ TOOLS: dict[int, dict] = {
         "pos":     [0.70, 0.60, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
+    7: {
+        "name":    "Caneta Standard",
+        "length":  0.12931,
+        "radius":  0.010,
+        "pos":     [0.70, 0.70, MAGAZINE["slot_z"]],
+        "in_slot": True,
+    },
 }
  
  

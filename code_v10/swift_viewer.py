@@ -6,7 +6,7 @@ import spatialgeometry as sg
 import time
 from websockets.exceptions import ConnectionClosedOK
 from config import (
-    MIN_TRAJ_SIZE, GRIPPER_LENGTH, TOOL_LENGTH, TOOL_RADIUS,
+    MIN_TRAJ_SIZE, GRIPPER_LENGTH, TOOL_RADIUS,
     RENDER_EVERY, COALESCE_ANGLE,
 )
  
@@ -126,7 +126,9 @@ def _hybrid(env, robot, q_home, joint_trajectory):
     coalescer = SegmentCoalescer(env)
  
     for frame in tqdm(joint_trajectory, desc="Pre-drawing path", smoothing=0.1):
+        robot.q = frame["q"]
         tip = frame["tip"]
+        
         if np.linalg.norm(tip - prev_tip) > MIN_TRAJ_SIZE:
             color = _motion_color(frame["motion"])
             coalescer.add(prev_tip, tip, color, frame["motion"])
@@ -148,24 +150,42 @@ def _progressive(env, robot, q_home, joint_trajectory):
     the scene grows far more slowly than before, but the slowdown is not
     fully eliminated (new arrows are still added during playback).
     """
-    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH,
-                            color=[0.7, 0.7, 0.7])
-    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=TOOL_LENGTH,
-                            color=[0.2, 0.2, 0.8])
+    # 1. Get the starting tool length (use 0.001 min length to prevent Swift crashes if T0 is empty)
+    current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
+    render_len = max(0.001, current_tool_length)
+    
+    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
+    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
     env.add(tool_cyl)
-    env.add(tip_cyl)
- 
+    
+    # Only add the tip if we actually have a tool
+    if current_tool_length > 0:
+        env.add(tip_cyl)
+        
     coalescer = SegmentCoalescer(env)
     prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
  
     try:
         t_wall = time.perf_counter()
  
-        for i, frame in enumerate(tqdm(joint_trajectory,
-                                       desc="Visualizing", smoothing=0.1)):
+        for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
             robot.q = frame["q"]
             tip = frame["tip"]
+            
+            # 2. Check if the tool changed!
+            frame_tool_len = frame.get("tool_length", current_tool_length)
+            if frame_tool_len != current_tool_length:
+                if current_tool_length > 0:
+                    env.remove(tip_cyl) # Remove the old tool
+                
+                current_tool_length = frame_tool_len
+                
+                if current_tool_length > 0:
+                    # Spawn the new tool
+                    tip_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
+                    env.add(tip_cyl)
  
+            # (Keep your coalescer logic here for _progressive)
             if np.linalg.norm(tip - prev_tip) > 0.003:
                 coalescer.add(prev_tip, tip,
                               _motion_color(frame["motion"]), frame["motion"])
@@ -174,7 +194,11 @@ def _progressive(env, robot, q_home, joint_trajectory):
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
                 tool_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH / 2) * SE3.Ry(np.pi / 2)
-                tip_cyl.T  = T_tcp * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH / 2) * SE3.Ry(np.pi / 2)
+                
+                # 3. Dynamically offset the tip cylinder based on the CURRENT length
+                if current_tool_length > 0:
+                    tip_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
+                    
                 env.step(frame["dt"] * RENDER_EVERY)
  
             if env.realtime:
@@ -203,24 +227,44 @@ def _progressive(env, robot, q_home, joint_trajectory):
 def _animate_robot(env, robot, joint_trajectory):
     """Animate the robot through the pre-solved trajectory.
     No new scene objects are created, so env.step() cost is constant."""
-    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH,
-                            color=[0.7, 0.7, 0.7])
-    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=TOOL_LENGTH,
-                            color=[0.2, 0.2, 0.8])
+    # 1. Get the starting tool length (use 0.001 min length to prevent Swift crashes if T0 is empty)
+    current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
+    render_len = max(0.001, current_tool_length)
+    
+    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
+    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
     env.add(tool_cyl)
-    env.add(tip_cyl)
+    
+    # Only add the tip if we actually have a tool
+    if current_tool_length > 0:
+        env.add(tip_cyl)
  
     try:
         t_wall = time.perf_counter()
  
-        for i, frame in enumerate(tqdm(joint_trajectory,
-                                       desc="Animating", smoothing=0.1)):
-            robot.q = frame["q"]
+        for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
+            
+            # 2. Check if the tool changed!
+            frame_tool_len = frame.get("tool_length", current_tool_length)
+            if frame_tool_len != current_tool_length:
+                if current_tool_length > 0:
+                    env.remove(tip_cyl) # Remove the old tool
+                
+                current_tool_length = frame_tool_len
+                
+                if current_tool_length > 0:
+                    # Spawn the new tool
+                    tip_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
+                    env.add(tip_cyl)
  
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
                 tool_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH / 2) * SE3.Ry(np.pi / 2)
-                tip_cyl.T  = T_tcp * SE3.Tx(GRIPPER_LENGTH + TOOL_LENGTH / 2) * SE3.Ry(np.pi / 2)
+                
+                # 3. Dynamically offset the tip cylinder based on the CURRENT length
+                if current_tool_length > 0:
+                    tip_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
+                    
                 env.step(frame["dt"] * RENDER_EVERY)
  
             if env.realtime:
