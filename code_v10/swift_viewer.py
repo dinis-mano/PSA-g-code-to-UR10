@@ -148,17 +148,30 @@ def _hybrid(env, robot, q_home, joint_trajectory):
         t_wall = time.perf_counter()
 
         for i, frame in enumerate(tqdm(joint_trajectory, desc="Simulating")):
-            # Update robot joints
             robot.q = frame["q"]
+            
+            # 2. Check if the tool changed!
+            render_len = frame.get("tool_length", current_tool_length)
+            if render_len != current_tool_length:
+                if current_tool_length > 0:
+                    env.remove(tool_cyl) # Remove the old tool
+                
+                current_tool_length = render_len
+                
+                if current_tool_length > 0:
+                    # Spawn the new tool
+                    tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
+                    env.add(tool_cyl)
             
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
+
                 # Posição do Tool holder
                 T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
                 gripper_cyl.T = T_gripper_center
 
                 # Posição da Tool
-                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len / 2) * SE3.Ry(np.pi / 2)
+                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len/2) * SE3.Ry(np.pi / 2)
                 tool_cyl.T = T_tool_center
                 env.step(frame["dt"] * RENDER_EVERY)
     
@@ -213,12 +226,12 @@ def _progressive(env, robot, q_home, joint_trajectory):
             tip = frame["tip"]
             
             # 2. Check if the tool changed!
-            frame_tool_len = frame.get("tool_length", current_tool_length)
-            if frame_tool_len != current_tool_length:
+            render_len = frame.get("tool_length", current_tool_length)
+            if render_len != current_tool_length:
                 if current_tool_length > 0:
                     env.remove(tool_cyl) # Remove the old tool
                 
-                current_tool_length = frame_tool_len
+                current_tool_length = render_len
                 
                 if current_tool_length > 0:
                     # Spawn the new tool
@@ -238,7 +251,7 @@ def _progressive(env, robot, q_home, joint_trajectory):
                 gripper_cyl.T = T_gripper_center
 
                 # Posição da Tool
-                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len / 2) * SE3.Ry(np.pi / 2)
+                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len/2) * SE3.Ry(np.pi / 2)
                 tool_cyl.T = T_tool_center
                 env.step(frame["dt"] * RENDER_EVERY)
  
