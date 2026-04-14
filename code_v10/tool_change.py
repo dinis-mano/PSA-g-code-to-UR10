@@ -41,7 +41,7 @@ from tqdm import tqdm
 from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
  
 # Vertical approach: flange Z-axis points straight down into the slot.
-# SE3.Ry(π) rotates the world Z column to [0,0,-1] in flange frame.
+# SE3.Ry(pi) rotates the world Z column to [0,0,-1] in flange frame.
 _TC_ORIENT = SE3.Ry(np.pi/2)
  
  

@@ -4,12 +4,7 @@ import roboticstoolbox as rtb
 from tqdm import tqdm
 from spatialmath import SE3
 from open_file import read_gcode_file
-from config import VEL, N_ARC, INFO, RAPID_VEL, REORIENT_VEL
-
-# -- Backend constants --
-BACKEND_SWIFT  = "swift"
-BACKEND_RTDE   = "rtde"
-BACKEND_SCRIPT = "script"
+from config import VEL, N_ARC, INFO, TOOL_INFO,  RAPID_VEL, REORIENT_VEL
 
 def parse_gcode(
     robot,
@@ -74,7 +69,7 @@ def parse_gcode(
             # [M06] Tool word
             if command.startswith("T") and command[1:].isdigit():
                 pending_tool_id = int(command[1:])
-                if INFO: tqdm.write(f"[Info] {n_val}: T{pending_tool_id:02d} selected")
+                if TOOL_INFO: tqdm.write(f"[Info] {n_val}: T{pending_tool_id:02d} selected")
                 continue
 
             # [M06] Tool change
@@ -89,7 +84,7 @@ def parse_gcode(
                         "line":      n_val,
                     })
                     current_tool_id = pending_tool_id
-                    if INFO: tqdm.write(f"[Info] {n_val}: M06 → T{current_tool_id:02d}")
+                    if TOOL_INFO: tqdm.write(f"[Info] {n_val}: M06 → T{current_tool_id:02d}")
                 continue
 
             # Metric / Imperial
@@ -137,6 +132,10 @@ def parse_gcode(
                 if INFO: tqdm.write(f"[Info] {n_val}: Incremental (G91)")
                 continue
 
+            if command in ('G4', 'P100'):
+                # Ignore waits
+                continue
+
             INCH_TO_MM = 25.4
 
             match command[0]:
@@ -159,7 +158,7 @@ def parse_gcode(
                     # computed as 360° XY circles (the "Fibonacci spiral" bug).
                     k_val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                 case "F":
-                    new_vel = float(command[1:]) / 1000   # mm/min → m/s
+                    new_vel = float(command[1:]) / 1000   # mm/s → m/s
                     vel = min(new_vel, VEL)
                     if INFO: tqdm.write(f"[Info] {n_val}: Feed → {vel:.4f} m/s")
                 case "S":
@@ -168,14 +167,6 @@ def parse_gcode(
                     mnum = int(command[1:])
                     if mnum in (3, 4, 5):
                         tqdm.write(f"[Warning] {n_val}: No spindle. Ignoring '{command}'")
-                    elif mnum not in (0,1,2,6,7,8,9,30,48,49):
-                        tqdm.write(f"[Error] {n_val}: Unknown M-code '{command}'")
-                        errors += 1
-                        if command not in unknown_codes: unknown_codes.append(command)
-                case "G":
-                    tqdm.write(f"[Error] {n_val}: Unknown G-code '{command}'")
-                    errors += 1
-                    if command not in unknown_codes: unknown_codes.append(command)
                 case _:
                     tqdm.write(f"[Error] {n_val}: Unknown token '{command}'")
                     errors += 1

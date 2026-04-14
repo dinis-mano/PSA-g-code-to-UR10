@@ -113,31 +113,71 @@ def viewer(robot, q_home, joint_trajectory):
 # ---------------------------------------------------------------------------
  
 def _hybrid(env, robot, q_home, joint_trajectory):
-    """
-    Phase 1: Pre-draw all trajectory lines (coalesced) into the scene.
-    Phase 2: Animate the robot with a *constant-size* scene.
- 
-    Because no new objects are added during Phase 2, env.step() stays at the
-    same cost throughout playback — the progressive slowdown is eliminated.
-    """
-    # ── Phase 1 ──────────────────────────────────────────────────────────────
-    tqdm.write("\nPre-drawing trajectory")
+
+    # Get tool's options
+    current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
+    render_len = max(0.001, current_tool_length)
+
+    # Create cylinders
+    gripper_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
+    tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
+    
+    env.add(gripper_cyl)
+    env.add(tool_cyl)
+
+    # 1. PRE-DRAWING PHASE
+    tqdm.write("\nPre-drawing trajectory...")
+    # Stay at home while drawing
+    robot.q = q_home 
+    
     prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
     coalescer = SegmentCoalescer(env)
- 
-    for frame in tqdm(joint_trajectory, desc="Pre-drawing path", smoothing=0.1):
-        robot.q = frame["q"]
+
+    for frame in tqdm(joint_trajectory, desc="Drawing path"):
         tip = frame["tip"]
-        
         if np.linalg.norm(tip - prev_tip) > MIN_TRAJ_SIZE:
             color = _motion_color(frame["motion"])
             coalescer.add(prev_tip, tip, color, frame["motion"])
             prev_tip = tip.copy()
+    
+    # 2. ANIMATION PHASE
+    tqdm.write("Animation starting...")
+    time.sleep(2)
+
+    try:
+        t_wall = time.perf_counter()
+
+        for i, frame in enumerate(tqdm(joint_trajectory, desc="Simulating")):
+            # Update robot joints
+            robot.q = frame["q"]
+            
+            if i % RENDER_EVERY == 0:
+                T_tcp = robot.fkine(robot.q)
+                # Posição do Tool holder
+                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
+                gripper_cyl.T = T_gripper_center
+
+                # Posição da Tool
+                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len / 2) * SE3.Ry(np.pi / 2)
+                tool_cyl.T = T_tool_center
+                env.step(frame["dt"] * RENDER_EVERY)
+    
+                if env.realtime:
+                    t_wall += frame["dt"]
+                    slack = t_wall - time.perf_counter()
+                    if slack > 0:
+                        time.sleep(slack)
+                else:
+                    t_wall = time.perf_counter()
+
+    except ConnectionClosedOK:
+        tqdm.write("\n[Info] Viewer closed by user.")
+    except Exception as e:
+        tqdm.write(f"\n[Info] Visualization stopped: {e}")
+    finally:
+        tqdm.write("Playback session ended.")
  
-    # ── Phase 2 ──────────────────────────────────────────────────────────────
-    tqdm.write("Animating robot")
-    time.sleep(1)
-    _animate_robot(env, robot, joint_trajectory)
+    _hold(env)
  
  
 # ---------------------------------------------------------------------------
@@ -154,13 +194,13 @@ def _progressive(env, robot, q_home, joint_trajectory):
     current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
     render_len = max(0.001, current_tool_length)
     
-    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
-    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
-    env.add(tool_cyl)
+    gripper_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
+    tool_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
+    env.add(gripper_cyl)
     
     # Only add the tip if we actually have a tool
     if current_tool_length > 0:
-        env.add(tip_cyl)
+        env.add(tool_cyl)
         
     coalescer = SegmentCoalescer(env)
     prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
@@ -176,14 +216,14 @@ def _progressive(env, robot, q_home, joint_trajectory):
             frame_tool_len = frame.get("tool_length", current_tool_length)
             if frame_tool_len != current_tool_length:
                 if current_tool_length > 0:
-                    env.remove(tip_cyl) # Remove the old tool
+                    env.remove(tool_cyl) # Remove the old tool
                 
                 current_tool_length = frame_tool_len
                 
                 if current_tool_length > 0:
                     # Spawn the new tool
-                    tip_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
-                    env.add(tip_cyl)
+                    tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
+                    env.add(tool_cyl)
  
             # (Keep your coalescer logic here for _progressive)
             if np.linalg.norm(tip - prev_tip) > 0.003:
@@ -193,12 +233,13 @@ def _progressive(env, robot, q_home, joint_trajectory):
  
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
-                tool_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH / 2) * SE3.Ry(np.pi / 2)
-                
-                # 3. Dynamically offset the tip cylinder based on the CURRENT length
-                if current_tool_length > 0:
-                    tip_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
-                    
+                # Posição do Tool holder
+                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
+                gripper_cyl.T = T_gripper_center
+
+                # Posição da Tool
+                T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len / 2) * SE3.Ry(np.pi / 2)
+                tool_cyl.T = T_tool_center
                 env.step(frame["dt"] * RENDER_EVERY)
  
             if env.realtime:
@@ -221,78 +262,13 @@ def _progressive(env, robot, q_home, joint_trajectory):
  
  
 # ---------------------------------------------------------------------------
-# Pure animation loop (used by hybrid mode — no scene additions)
-# ---------------------------------------------------------------------------
- 
-def _animate_robot(env, robot, joint_trajectory):
-    """Animate the robot through the pre-solved trajectory.
-    No new scene objects are created, so env.step() cost is constant."""
-    # 1. Get the starting tool length (use 0.001 min length to prevent Swift crashes if T0 is empty)
-    current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
-    render_len = max(0.001, current_tool_length)
-    
-    tool_cyl = sg.Cylinder(radius=0.0295, length=GRIPPER_LENGTH, color=[0.7, 0.7, 0.7])
-    tip_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
-    env.add(tool_cyl)
-    
-    # Only add the tip if we actually have a tool
-    if current_tool_length > 0:
-        env.add(tip_cyl)
- 
-    try:
-        t_wall = time.perf_counter()
- 
-        for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
-            
-            # 2. Check if the tool changed!
-            frame_tool_len = frame.get("tool_length", current_tool_length)
-            if frame_tool_len != current_tool_length:
-                if current_tool_length > 0:
-                    env.remove(tip_cyl) # Remove the old tool
-                
-                current_tool_length = frame_tool_len
-                
-                if current_tool_length > 0:
-                    # Spawn the new tool
-                    tip_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
-                    env.add(tip_cyl)
- 
-            if i % RENDER_EVERY == 0:
-                T_tcp = robot.fkine(robot.q)
-                tool_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH / 2) * SE3.Ry(np.pi / 2)
-                
-                # 3. Dynamically offset the tip cylinder based on the CURRENT length
-                if current_tool_length > 0:
-                    tip_cyl.T = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
-                    
-                env.step(frame["dt"] * RENDER_EVERY)
- 
-            if env.realtime:
-                t_wall += frame["dt"]
-                slack = t_wall - time.perf_counter()
-                if slack > 0:
-                    time.sleep(slack)
-            else:
-                t_wall = time.perf_counter()
- 
-    except ConnectionClosedOK:
-        tqdm.write("\n[Info] Viewer closed by user.")
-    except Exception as e:
-        tqdm.write(f"\n[Info] Visualization stopped: {e}")
-    finally:
-        tqdm.write("Playback session ended.")
- 
-    _hold(env)
- 
- 
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
  
 def _motion_color(motion: str) -> list: 
     if motion == "rapid":
         return [1.0, 0.0, 0.0, 0.3] # Red for Rapid
-    elif "motion" == "tool_change":
+    elif motion == "tool_change":
         return [1.0, 0.55, 0.0, 0.8]  # RGBA orange
     else:
         return [0.0, 0.4, 1.0, 1.0] # Blue for Normal
