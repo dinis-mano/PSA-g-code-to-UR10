@@ -22,6 +22,7 @@ def parse_gcode(
     modal_motion = None
     imperic_values = False
     incremental_mode = False
+    current_plane = "G17"
 
     target_rot  = SE3.Ry(90, 'deg')   # default: G17, tool horizontal
     active_plane = "G17"               # tracks which plane is active for arcs
