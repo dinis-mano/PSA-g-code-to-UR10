@@ -156,8 +156,14 @@ def trajectory(
                     continue
 
                 vel       = event["vel"]
-                t_move    = dist / vel
-                num_steps = max(2, int(t_move / dt))
+                SPATIAL_RESOLUTION_MM = 2.0 
+                step_size_meters = SPATIAL_RESOLUTION_MM / 1000.0
+
+                dist_meters = np.linalg.norm(T_ik_target.t - T_prev.t)
+
+                # Number of steps depends strictly on geometry, completely independent of velocity!
+                num_steps = max(int(dist_meters / step_size_meters), 2)
+                dt = dist_meters / VEL / num_steps
 
                 if event["motion"] == "rapid":
                     sol = robot.ikine_LM(T_ik_target, q0=q_prev)

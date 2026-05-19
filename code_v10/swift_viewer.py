@@ -98,6 +98,8 @@ def viewer(robot, q_home, joint_trajectory):
     env = swift.Swift()
     env.launch(realtime=True)
     env.add(robot)
+    # ---------------------------------------------------------
+
     robot.q = q_home
     env.step(0)
  

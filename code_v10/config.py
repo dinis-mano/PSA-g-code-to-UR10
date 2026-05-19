@@ -1,6 +1,6 @@
 # Console
 INFO        :bool  = False   # Show [Info] on the Console
-TOOL_INFO   :bool  = True    # Show [Info] on the Console
+TOOL_INFO   :bool  = False    # Show [Info] on the Console
 
 # Robot
 Q_HOME             = [0, -1.5708, 1.5708, -1.5708, -1.5708, 0]
@@ -8,9 +8,9 @@ Q_HOME             = [0, -1.5708, 1.5708, -1.5708, -1.5708, 0]
 # Trajectory
 SCALE       :float = 0.001
 OFFSET      :tuple = (0.5, 0.0, 0.3)
-VEL         :float = 0.1  # mm/min
-RAPID_VEL   :float = 0.3  # mm/min
-ACC         :float = 0.3
+VEL         :float = 0.001  # mm/min
+RAPID_VEL   :float = 0.003  # mm/min
+ACC         :float = 0.03
 N_INTERP    :int   = 75
 N_ARC       :int   = 20
 MIN_TRAJ_SIZE :float = 0.001
