@@ -159,7 +159,7 @@ def parse_gcode(
                     # computed as 360° XY circles (the "Fibonacci spiral" bug).
                     k_val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                 case "F":
-                    new_vel = float(command[1:]) / 1000   # mm/s → m/s
+                    new_vel = float(command[1:]) / 60000   # mm/min → m/s
                     vel = min(new_vel, VEL)
                     if INFO: tqdm.write(f"[Info] {n_val}: Feed → {vel:.4f} m/s")
                 case "S":

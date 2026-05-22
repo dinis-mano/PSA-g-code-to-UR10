@@ -104,7 +104,7 @@ def viewer(robot, q_home, joint_trajectory):
     if choice == "2":
         _hybrid(env, robot, q_home, joint_trajectory)
     else:
-        time.sleep(2)
+        time.sleep(1)
         _progressive(env, robot, q_home, joint_trajectory)
  
 
@@ -113,6 +113,8 @@ def viewer(robot, q_home, joint_trajectory):
 # ---------------------------------------------------------------------------
  
 def _hybrid(env, robot, q_home, joint_trajectory):
+    if not joint_trajectory:
+        return
 
     # Get tool's options
     current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
@@ -125,63 +127,72 @@ def _hybrid(env, robot, q_home, joint_trajectory):
     env.add(gripper_cyl)
     env.add(tool_cyl)
 
-    # 1. PRE-DRAWING PHASE
-    tqdm.write("\nPre-drawing trajectory...")
-    # Stay at home while drawing
+    # 1. PRE-DRAWING PHASE WITH DOWNSAMPLING
+    tqdm.write("\nPre-drawing trajectory (optimized configuration)...")
     robot.q = q_home 
     
-    prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
+    prev_tip = joint_trajectory[0]["tip"]
     coalescer = SegmentCoalescer(env)
 
-    for frame in tqdm(joint_trajectory, desc="Drawing path"):
+    # SPEEDUP FIX: Skip frames during pre-drawing to prevent Swift object overload.
+    # Denser geometric paths only require drawing every 4th or 5th point to look perfect.
+    DRAW_EVERY_N_FRAMES = 4 
+    for idx in tqdm(range(0, len(joint_trajectory), DRAW_EVERY_N_FRAMES), desc="Drawing path"):
+        frame = joint_trajectory[idx]
         tip = frame["tip"]
-        if np.linalg.norm(tip - prev_tip) > MIN_TRAJ_SIZE:
+        # Filter micro-movements to reduce 3D engine stress
+        if np.linalg.norm(tip - prev_tip) > 0.002: 
             color = _motion_color(frame["motion"])
             coalescer.add(prev_tip, tip, color, frame["motion"])
             prev_tip = tip.copy()
+            
+    coalescer.close()
     
-    # 2. ANIMATION PHASE
+    # 2. REAL-TIME ANIMATION PHASE
     tqdm.write("Animation starting...")
-    time.sleep(2)
+    time.sleep(1)
 
     try:
-        t_wall = time.perf_counter()
+        # Establish stable initial wall-clock timestamp reference
+        t_start_wall = time.perf_counter()
+        simulated_robot_time = 0.0
 
         for i, frame in enumerate(tqdm(joint_trajectory, desc="Simulating")):
             robot.q = frame["q"]
+            dt = frame["dt"]
+            simulated_robot_time += dt
             
-            # 2. Check if the tool changed!
+            # Dynamic Tool Swap Check
             render_len = frame.get("tool_length", current_tool_length)
             if render_len != current_tool_length:
                 if current_tool_length > 0:
-                    env.remove(tool_cyl) # Remove the old tool
-                
+                    env.remove(tool_cyl)
                 current_tool_length = render_len
-                
                 if current_tool_length > 0:
-                    # Spawn the new tool
                     tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
                     env.add(tool_cyl)
             
+            # Render Update Interval
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
 
-                # Posição do Tool holder
-                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
+                # Tool Holder Link Transform
+                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)
                 gripper_cyl.T = T_gripper_center
 
-                # Posição da Tool
+                # Tool Extension Link Transform
                 T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len/2) * SE3.Ry(np.pi / 2)
                 tool_cyl.T = T_tool_center
-                env.step(frame["dt"] * RENDER_EVERY)
-    
-                if env.realtime:
-                    t_wall += frame["dt"]
-                    slack = t_wall - time.perf_counter()
-                    if slack > 0:
-                        time.sleep(slack)
-                else:
-                    t_wall = time.perf_counter()
+                
+                # Request swift engine render update frame
+                env.step(0)
+                
+                # SPEEDUP FIX: Calculate sync offsets based on accumulated path time,
+                # compensating dynamically for execution loop lag.
+                elapsed_wall_time = time.perf_counter() - t_start_wall
+                slack = simulated_robot_time - elapsed_wall_time
+                if slack > 0:
+                    time.sleep(slack)
 
     except ConnectionClosedOK:
         tqdm.write("\n[Info] Viewer closed by user.")
@@ -198,12 +209,9 @@ def _hybrid(env, robot, q_home, joint_trajectory):
 # ---------------------------------------------------------------------------
  
 def _progressive(env, robot, q_home, joint_trajectory):
-    """
-    Draw path as the robot moves.  Segment coalescing is applied so that
-    the scene grows far more slowly than before, but the slowdown is not
-    fully eliminated (new arrows are still added during playback).
-    """
-    # 1. Get the starting tool length (use 0.001 min length to prevent Swift crashes if T0 is empty)
+    if not joint_trajectory:
+        return
+        
     current_tool_length = joint_trajectory[0].get("tool_length", 0.0)
     render_len = max(0.001, current_tool_length)
     
@@ -211,57 +219,49 @@ def _progressive(env, robot, q_home, joint_trajectory):
     tool_cyl  = sg.Cylinder(radius=TOOL_RADIUS, length=render_len, color=[0.2, 0.2, 0.8])
     env.add(gripper_cyl)
     
-    # Only add the tip if we actually have a tool
     if current_tool_length > 0:
         env.add(tool_cyl)
         
     coalescer = SegmentCoalescer(env)
-    prev_tip = joint_trajectory[0]["tip"] if joint_trajectory else robot.fkine(q_home).t
+    prev_tip = joint_trajectory[0]["tip"]
  
     try:
-        t_wall = time.perf_counter()
+        t_start_wall = time.perf_counter()
+        simulated_robot_time = 0.0
  
         for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
             robot.q = frame["q"]
             tip = frame["tip"]
+            dt = frame["dt"]
+            simulated_robot_time += dt
             
-            # 2. Check if the tool changed!
             render_len = frame.get("tool_length", current_tool_length)
             if render_len != current_tool_length:
                 if current_tool_length > 0:
-                    env.remove(tool_cyl) # Remove the old tool
-                
+                    env.remove(tool_cyl)
                 current_tool_length = render_len
-                
                 if current_tool_length > 0:
-                    # Spawn the new tool
                     tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
                     env.add(tool_cyl)
  
-            # (Keep your coalescer logic here for _progressive)
-            if np.linalg.norm(tip - prev_tip) > 0.003:
-                coalescer.add(prev_tip, tip,
-                              _motion_color(frame["motion"]), frame["motion"])
+            # SPEEDUP FIX: Downsample progressive path trace additions to avoid browser locking
+            if i % 3 == 0 and np.linalg.norm(tip - prev_tip) > 0.004:
+                coalescer.add(prev_tip, tip, _motion_color(frame["motion"]), frame["motion"])
                 prev_tip = tip.copy()
  
             if i % RENDER_EVERY == 0:
                 T_tcp = robot.fkine(robot.q)
-                # Posição do Tool holder
-                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)  # rotação e transformação para correct tool position
+                T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH/2)* SE3.Ry(np.pi / 2)
                 gripper_cyl.T = T_gripper_center
 
-                # Posição da Tool
                 T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + render_len/2) * SE3.Ry(np.pi / 2)
                 tool_cyl.T = T_tool_center
-                env.step(frame["dt"] * RENDER_EVERY)
- 
-            if env.realtime:
-                t_wall += frame["dt"]
-                slack = t_wall - time.perf_counter()
+                env.step(0)
+                
+                elapsed_wall_time = time.perf_counter() - t_start_wall
+                slack = simulated_robot_time - elapsed_wall_time
                 if slack > 0:
                     time.sleep(slack)
-            else:
-                t_wall = time.perf_counter()
  
     except ConnectionClosedOK:
         tqdm.write("\n[Info] Viewer closed by user.")
@@ -280,11 +280,11 @@ def _progressive(env, robot, q_home, joint_trajectory):
  
 def _motion_color(motion: str) -> list: 
     if motion == "rapid":
-        return [1.0, 0.0, 0.0, 0.3] # Red for Rapid
+        return [1.0, 0.0, 0.0, 0.3] 
     elif motion == "tool_change":
-        return [1.0, 0.55, 0.0, 0.8]  # RGBA orange
+        return [1.0, 0.55, 0.0, 0.8]  
     else:
-        return [0.0, 0.4, 1.0, 1.0] # Blue for Normal
+        return [0.0, 0.4, 1.0, 1.0] 
  
  
 def _hold(env):
@@ -301,9 +301,10 @@ def draw_segment(env, p1, p2, color):
     p1, p2 = np.asarray(p1, float), np.asarray(p2, float)
     diff   = p2 - p1
     length = np.linalg.norm(diff)
-    if length < 1e-6:
+    if length < 1e-5: # Filter extreme micro-segments from C++ compilation layer
         return
  
+    # FIX: Reverted radius to 0 so the rendering engine treats it as a wireframe line instead of a solid cylinder tube
     arrow = sg.Arrow(length=length, radius=0,
                      head_length=0, head_radius=0, color=color[:3])
  

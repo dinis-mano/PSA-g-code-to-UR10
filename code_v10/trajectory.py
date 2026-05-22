@@ -47,6 +47,13 @@ def trajectory(
     reported_errors: set = set()
     dt = 0.02
 
+    # ── FIXED GEOMETRIC STEP PARAMETERS ──────────────────────────────────────
+    # Adjust these constants to change your waypoint path density:
+    LINEAR_STEP_SIZE_METERS = 0.002  # 1 waypoint every 2 mm of motion
+    ANGULAR_STEP_SIZE_RAD   = 0.03   # 1 waypoint every ~1.7 degrees of rotation
+    # ────────────────────────────────────────────────────────────────────────
+
+
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
             for event in pbar:
@@ -102,7 +109,7 @@ def trajectory(
                                            + event["rot"].R @ np.array([tool_length, 0, 0]))
                         continue
 
-                    num_steps = max(2, int(angle / REORIENT_VEL / dt))
+                    num_steps = max(2, int(angle / ANGULAR_STEP_SIZE_RAD))
                     for i in range(num_steps):
                         s          = i / max(num_steps - 1, 1)
                         T_at_tip   = T_slerp_start.interp(T_slerp_end, s)
@@ -155,10 +162,7 @@ def trajectory(
                     T_prev = T_ik_target
                     continue
 
-                vel       = event["vel"]
-                t_move    = dist / vel
-                num_steps = max(2, int(t_move / dt))
-
+                num_steps = max(2, int(dist / LINEAR_STEP_SIZE_METERS))
                 if event["motion"] == "rapid":
                     sol = robot.ikine_LM(T_ik_target, q0=q_prev)
                     if sol.success:

@@ -1,0 +1,19 @@
+{
+    "INFO": false,
+    "TOOL_INFO": true,
+    "Q_HOME": [0, -1.5708, 1.5708, -1.5708, -1.5708, 0],
+    "SCALE": 0.001,
+    "OFFSET": [0.6, 0.0, 0.3],
+    "VEL": 100.0,
+    "RAPID_VEL": 100.0,
+    "ACC": 0.3,
+    "N_INTERP": 75,
+    "N_ARC": 20,
+    "MIN_TRAJ_SIZE": 0.001,
+    "GRIPPER_LENGTH": 0.10112,
+    "TOOL_RADIUS": 0.010,
+    "INITIAL_TOOL_ID": 0,
+    "REORIENT_VEL": 0.5,
+    "RENDER_EVERY": 3,
+    "COALESCE_ANGLE": 3.0
+}
