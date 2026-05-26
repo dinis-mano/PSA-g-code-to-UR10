@@ -6,6 +6,7 @@ from parse_gcode import parse_gcode
 from trajectory import trajectory
 from swift_viewer import viewer
 from spatialmath import SE3
+from tqdm import tqdm
 
 # Robot Control
 import rtde_control
@@ -38,93 +39,77 @@ def safe_rtde_shutdown(rtde_c, rtde_r, robot_ip):
             pass
     print("RTDE interface disconnected.")
 
-def resample_to_realtime(sparse_traj, dt=0.008):
+def resample_to_realtime(sparse_traj, dt=0.008, MAX_JOINT_VEL=0.1):
     """
-    Expands a sparse trajectory into a dense array of exact dt (0.008s) steps,
-    applying continuous joint-space wrap resolution and a 2nd-order critically 
-    damped tracking filter to eliminate Dwell shocks and micro-segment spikes.
+    Expands a sparse trajectory into a dense array of exact dt (0.008s) steps.
+    Dynamically caps joint velocities by stretching the timeline if a rapid
+    movement attempts to exceed MAX_JOINT_VEL (rad/s).
     """
-    print("\nResampling trajectory to strict 125Hz real-time frequency...")
-    dense_traj = []
-    
     if not sparse_traj:
-        return dense_traj
+        return []
 
-    q_current = np.array(sparse_traj[0]["q"], dtype=float)
+    dense_path = []
     
-    # --- PHASE 1: Dense Joint Space Resampling & Wrap Correction ---
+    # Extract total execution timeline from sparse path
+    total_time = 0.0
+    timeline = []
     for frame in sparse_traj:
-        q_target = np.array(frame["q"], dtype=float)
+        total_time += frame.get("dt", 0.02)
+        timeline.append((total_time, frame))
         
-        # Resolve any 2*pi joint wrap anomalies between sparse trajectory blocks
-        for j in range(len(q_target)):
-            diff = q_target[j] - q_current[j]
-            q_target[j] -= 2 * np.pi * np.round(diff / (2 * np.pi))
+    sparse_times = [t for t, _ in timeline]
+    
+    # 1. Standard linear resampling across the time domain
+    t_current = 0.0
+    raw_dense_q = []
+    
+    while t_current <= total_time:
+        # Interpolate joint angles q at t_current
+        q_interp = np.zeros_like(sparse_traj[0]["q"])
+        for j in range(len(q_interp)):
+            sparse_q_elements = [f["q"][j] for _, f in timeline]
+            q_interp[j] = np.interp(t_current, sparse_times, sparse_q_elements)
             
-        duration = frame.get("dt", dt)          
-        n_frames = max(1, int(np.round(duration / dt)))
-        
-        for step in range(1, n_frames + 1):
-            fraction = step / n_frames
-            q_interp = q_current + fraction * (q_target - q_current)
-            
-            dense_traj.append({
-                "q": q_interp.tolist()
-            })
-            
-        q_current = q_target
-        
-    print(f"Resampling complete: Generated {len(dense_traj)} raw frames.")
-    
-    # --- PHASE 2: Critically Damped Kinematic Filtering ---
-    print("Applying second-order tracking filter to eliminate velocity/acceleration shocks...")
-    smoothed_traj = []
-    
-    q_filt = np.array(dense_traj[0]["q"], dtype=float)
-    qd_filt = np.zeros_like(q_filt)
-    
-    # Omega sets the responsiveness of the filter tracking (40.0 rad/s is highly accurate yet smooth)
-    omega = 40.0 
-    
-    # UR10 Physical Safety Caps
-    MAX_ACC = 0.2  # rad/s^2 maximum joint acceleration acceleration
-    MAX_VEL = 2   # rad/s maximum joint velocity
-    
-    for frame in dense_traj:
-        q_target = np.array(frame["q"], dtype=float)
-        
-        # Ideal mass-spring-damper equations
-        q_error = q_target - q_filt
-        qddot = (omega ** 2) * q_error - 2.0 * omega * qd_filt
-        
-        # Apply physical bounding limits to filter signals
-        qddot = np.clip(qddot, -MAX_ACC, MAX_ACC)
-        qd_filt += qddot * dt
-        
-        qd_filt = np.clip(qd_filt, -MAX_VEL, MAX_VEL)
-        q_filt += qd_filt * dt
-        
-        smoothed_traj.append({
-            "q": q_filt.tolist()
-        })
+        raw_dense_q.append(q_interp)
+        t_current += dt
 
-    # --- PHASE 3: Pre-Flight Safety Verification Guard ---
-    # Max allowable joint displacement per 8ms frame (0.04 rad ~ 5 rad/s max localized speed)
-    MAX_SAFE_DELTA = 0.04 
-    for idx in range(1, len(smoothed_traj)):
-        q_prev_f = np.array(smoothed_traj[idx - 1]["q"])
-        q_curr_f = np.array(smoothed_traj[idx]["q"])
-        max_delta = np.max(np.abs(q_curr_f - q_prev_f))
+    if not raw_dense_q:
+        return []
+
+    # 2. SAFETY SHIELD: Dynamic Velocity Time-Stretching Loop
+    dense_path.append({"q": raw_dense_q[0], "motion": sparse_traj[0].get("motion", "linear")})
+    
+    for idx in tqdm(range(1, len(raw_dense_q)), desc="A corrigir velocidades", smoothing=0.1, leave=True):
+        q_prev = dense_path[-1]["q"]
+        q_next = raw_dense_q[idx]
         
-        if max_delta > MAX_SAFE_DELTA:
-            raise ValueError(
-                f"CRITICAL SAFETY VIOLATION: Discontinuous joint jump detected at frame {idx}! "
-                f"Delta: {max_delta:.4f} rad exceeds the hard safe runtime limit of {MAX_SAFE_DELTA} rad. "
-                f"Execution aborted before streaming to hardware."
-            )
+        # Calculate the raw required joint velocities for this 8ms step
+        delta_q = q_next - q_prev
+        joint_vels = np.abs(delta_q) / dt
+        max_requested_vel = np.max(joint_vels)
+        
+        # If any joint exceeds our safe velocity limit, stretch this specific segment
+        if max_requested_vel > MAX_JOINT_VEL:
+            # Calculate how many extra steps we need to insert to bring velocity down to limits
+            stretch_factor = np.ceil(max_requested_vel / MAX_JOINT_VEL)
+            num_extra_steps = int(stretch_factor)
             
-    print("Trajectory safety audit passed successfully. No velocity jumps detected.")
-    return smoothed_traj
+            # Sub-interpolate extra safe micro-steps
+            for step in range(1, num_extra_steps + 1):
+                fraction = step / num_extra_steps
+                q_sub = q_prev + (delta_q * fraction)
+                dense_path.append({
+                    "q": q_sub,
+                    "motion": "rapid_limited"
+                })
+        else:
+            # Safe step; append normally
+            dense_path.append({
+                "q": q_next,
+                "motion": "normal"
+            })
+
+    return dense_path
 
 if __name__ == "__main__":
     print("Opening file explorer...")
@@ -219,8 +204,6 @@ if __name__ == "__main__":
             if idx % 1000 == 0:
                 pct = 100 * idx // len(dense_path)
                 print(f"  Progress: {idx}/{len(dense_path)} ({pct}%)")
-        
-        rtde_c.moveJ(first_q_list, speed=0.1, acceleration=0.1)
 
         rtde_c.servoStop()
         print("Trajectory complete.")
