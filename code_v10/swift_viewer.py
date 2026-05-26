@@ -75,9 +75,6 @@ class SegmentCoalescer:
         draw_segment(self.env, self._start, self._end, self._color)
         self._count += 1
         self._start = None
-        # Periodic flush to the browser so it doesn't go stale for too long
-        if self._count % self._flush_every == 0:
-            self.env.step(0)
  
     # ------------------------------------------------------------------
     @property

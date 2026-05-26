@@ -14,6 +14,6 @@
     "TOOL_RADIUS": 0.010,
     "INITIAL_TOOL_ID": 0,
     "REORIENT_VEL": 0.5,
-    "RENDER_EVERY": 3,
-    "COALESCE_ANGLE": 3.0
+    "RENDER_EVERY": 5,
+    "COALESCE_ANGLE": 1.0
 }
