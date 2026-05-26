@@ -39,10 +39,15 @@ import numpy as np
 from spatialmath import SE3
 from tqdm import tqdm
 from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
- 
+from config import GRIPPER_LENGTH
+
 # Vertical approach: flange Z-axis points straight down into the slot.
-# SE3.Ry(pi) rotates the world Z column to [0,0,-1] in flange frame.
 _TC_ORIENT = SE3.Ry(np.pi/2)
+
+
+def _tip_pos(robot, q, tool_length: float) -> np.ndarray:
+    """Cartesian position of the tool tip given joint config and tool length."""
+    return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
  
  
 # ---------------------------------------------------------------------------
@@ -50,7 +55,7 @@ _TC_ORIENT = SE3.Ry(np.pi/2)
 # ---------------------------------------------------------------------------
  
 def _joint_transit(robot, q_from, T_target, n_steps, dt,
-                   q_seed=None):
+                   q_seed=None, tool_length: float = 0.0):
     """IK once (seeded from q_seed), then joint-space interpolation."""
     seed = q_seed if q_seed is not None else q_from
     sol  = robot.ikine_LM(T_target, q0=seed, tol=1e-4, ilimit=500)
@@ -61,11 +66,18 @@ def _joint_transit(robot, q_from, T_target, n_steps, dt,
         )
         return [], q_from
     path   = np.linspace(q_from, sol.q, n_steps)
-    frames = [{"q": q, "motion": "tool_change", "dt": dt} for q in path]
+    frames = [{
+        "q":           q,
+        "motion":      "tool_change",
+        "dt":          dt,
+        "tool_length": tool_length,
+        "tip":         _tip_pos(robot, q, tool_length),
+    } for q in path]
     return frames, sol.q
  
  
-def _cartesian_move(robot, q_from, T_start, T_end, vel, dt, label="move"):
+def _cartesian_move(robot, q_from, T_start, T_end, vel, dt,
+                    label="move", tool_length: float = 0.0):
     """Slow Cartesian move, IK seeded from the previous step's solution."""
     dist = float(np.linalg.norm(T_end.t - T_start.t))
     if dist < 1e-6:
@@ -79,7 +91,13 @@ def _cartesian_move(robot, q_from, T_start, T_end, vel, dt, label="move"):
         T_i = SE3.Trans(pos) * _TC_ORIENT
         sol = robot.ikine_LM(T_i, q0=q_curr, tol=1e-4, ilimit=500)
         if sol.success:
-            frames.append({"q": sol.q, "motion": "tool_change", "dt": dt})
+            frames.append({
+                "q":           sol.q,
+                "motion":      "tool_change",
+                "dt":          dt,
+                "tool_length": tool_length,
+                "tip":         _tip_pos(robot, sol.q, tool_length),
+            })
             q_curr = sol.q
         else:
             tqdm.write(
@@ -119,146 +137,118 @@ def generate_tool_change_trajectory(
     """
     current_tool = get_tool(current_tool_id)
     new_tool     = get_tool(new_tool_id)
- 
+    tl_from      = current_tool["length"]   # length while holding old tool
+    tl_to        = new_tool["length"]       # length after gripping new tool
+
+    # FIXED: Removed backslashes inside f-string expression
     tqdm.write(
         f"\n[M06] Tool change: "
         f"T{current_tool_id:02d} '{current_tool['name']}' → "
-        f"T{new_tool_id:02d}  '{new_tool['name']}'"
-    )
- 
+        f"T{new_tool_id:02d}  '{new_tool['name']}'")
+
     transit_z     = MAGAZINE["transit_z"]
     insert_vel    = MAGAZINE["insert_vel"]
     retract_vel   = MAGAZINE["retract_vel"]
     transit_steps = MAGAZINE["transit_steps"]
     home_steps    = MAGAZINE["home_steps"]
- 
+
     all_frames = []
- 
-    # ------------------------------------------------------------------
-    # STEP 0 — Joint-space return to q_home (no IK, guaranteed safe)
-    # ------------------------------------------------------------------
+
+    # STEP 0 — return to q_home (still holding old tool)
     tqdm.write("[M06]   ↩ Returning to q_home ...")
     path = np.linspace(q_prev, q_home, home_steps)
-    all_frames.extend({"q": q, "motion": "tool_change", "dt": dt} for q in path)
+    all_frames.extend({
+        "q": q, "motion": "tool_change", "dt": dt,
+        "tool_length": tl_from, "tip": _tip_pos(robot, q, tl_from),
+    } for q in path)
     q_curr = q_home.copy()
- 
-    # ------------------------------------------------------------------
-    # STEP 1 — Lift to safe transit height
-    # Using q_home as seed keeps elbow/shoulder config consistent.
-    # ------------------------------------------------------------------
-    T_home   = robot.fkine(q_home)
-    T_lift   = SE3.Trans([T_home.t[0], T_home.t[1], transit_z]) * _TC_ORIENT
-    frames, q_curr = _joint_transit(
-        robot, q_curr, T_lift, transit_steps, dt, q_seed=q_home
-    )
+
+    # STEP 1 — lift to transit height (still holding old tool)
+    T_home = robot.fkine(q_home)
+    T_lift = SE3.Trans([T_home.t[0], T_home.t[1], transit_z]) * _TC_ORIENT
+    frames, q_curr = _joint_transit(robot, q_curr, T_lift, transit_steps, dt,
+                                    q_seed=q_home, tool_length=tl_from)
     all_frames.extend(frames)
- 
-    # ------------------------------------------------------------------
-    # STEP 2 — Return current tool (skip if spindle empty)
-    # ------------------------------------------------------------------
+
+    # STEP 2 — return current tool (skip if spindle empty)
     if current_tool_id != 0 and current_tool["pos"] is not None:
         approach_pos, slot_pos = slot_positions(current_tool_id)
         T_approach_ret = SE3.Trans(approach_pos) * _TC_ORIENT
         T_slot_ret     = SE3.Trans(slot_pos)     * _TC_ORIENT
- 
+
         tqdm.write(f"[M06]   → Returning T{current_tool_id:02d} to slot ...")
-        frames, q_curr = _joint_transit(
-            robot, q_curr, T_approach_ret, transit_steps, dt, q_seed=q_home
-        )
+        frames, q_curr = _joint_transit(robot, q_curr, T_approach_ret, transit_steps, dt,
+                                        q_seed=q_home, tool_length=tl_from)
         all_frames.extend(frames)
- 
+
         T_above = robot.fkine(q_curr)
-        frames, q_curr = _cartesian_move(
-            robot, q_curr, T_above, T_slot_ret,
-            insert_vel, dt, label="return-insert"
-        )
+        frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot_ret,
+                                         insert_vel, dt, label="return-insert",
+                                         tool_length=tl_from)
         all_frames.extend(frames)
- 
+
         tqdm.write(f"[M06]   ↓ Release T{current_tool_id:02d}  [gripper open]")
         TOOLS[current_tool_id]["in_slot"] = True
- 
+
+        # After release — spindle empty
         T_now = robot.fkine(q_curr)
-        frames, q_curr = _cartesian_move(
-            robot, q_curr, T_now, T_approach_ret,
-            retract_vel, dt, label="return-retract"
-        )
+        frames, q_curr = _cartesian_move(robot, q_curr, T_now, T_approach_ret,
+                                         retract_vel, dt, label="return-retract",
+                                         tool_length=0.0)
         all_frames.extend(frames)
- 
-    # ------------------------------------------------------------------
-    # STEP 3 — Lift back to transit height
-    # ------------------------------------------------------------------
+
+    # STEP 3 — lift back to transit height (no tool)
     T_now2    = robot.fkine(q_curr)
     T_transit = SE3.Trans([T_now2.t[0], T_now2.t[1], transit_z]) * _TC_ORIENT
-    frames, q_curr = _joint_transit(
-        robot, q_curr, T_transit, transit_steps, dt, q_seed=q_home
-    )
+    frames, q_curr = _joint_transit(robot, q_curr, T_transit, transit_steps, dt,
+                                    q_seed=q_home, tool_length=0.0)
     all_frames.extend(frames)
- 
-    # ------------------------------------------------------------------
-    # STEP 4 — Pick up new tool (skip for T0)
-    # ------------------------------------------------------------------
+
+    # STEP 4 — pick up new tool (skip for T0)
     if new_tool_id != 0 and new_tool["pos"] is not None:
         approach_pos, slot_pos = slot_positions(new_tool_id)
         T_approach_pick = SE3.Trans(approach_pos) * _TC_ORIENT
         T_slot_pick     = SE3.Trans(slot_pos)     * _TC_ORIENT
- 
+
         tqdm.write(f"[M06]   → Moving to T{new_tool_id:02d} slot ...")
-        frames, q_curr = _joint_transit(
-            robot, q_curr, T_approach_pick, transit_steps, dt, q_seed=q_home
-        )
+        frames, q_curr = _joint_transit(robot, q_curr, T_approach_pick, transit_steps, dt,
+                                        q_seed=q_home, tool_length=0.0)
         all_frames.extend(frames)
- 
+
         T_above_pick = robot.fkine(q_curr)
-        frames, q_curr = _cartesian_move(
-            robot, q_curr, T_above_pick, T_slot_pick,
-            insert_vel, dt, label="pickup-insert"
-        )
+        frames, q_curr = _cartesian_move(robot, q_curr, T_above_pick, T_slot_pick,
+                                         insert_vel, dt, label="pickup-insert",
+                                         tool_length=0.0)
         all_frames.extend(frames)
- 
+
         tqdm.write(f"[M06]   ↑ Grip T{new_tool_id:02d}  [gripper close]")
         TOOLS[new_tool_id]["in_slot"] = False
- 
+
+        # After grip — holding new tool
         T_now3 = robot.fkine(q_curr)
-        frames, q_curr = _cartesian_move(
-            robot, q_curr, T_now3, T_approach_pick,
-            retract_vel, dt, label="pickup-retract"
-        )
+        frames, q_curr = _cartesian_move(robot, q_curr, T_now3, T_approach_pick,
+                                         retract_vel, dt, label="pickup-retract",
+                                         tool_length=tl_to)
         all_frames.extend(frames)
- 
-    # ------------------------------------------------------------------
-    # STEP 5 — Final lift to transit height
-    # ------------------------------------------------------------------
+
+    # STEP 5 — final lift to transit height (holding new tool)
     T_now4  = robot.fkine(q_curr)
     T_final = SE3.Trans([T_now4.t[0], T_now4.t[1], transit_z]) * _TC_ORIENT
-    frames, q_curr = _joint_transit(
-        robot, q_curr, T_final, transit_steps, dt, q_seed=q_home
-    )
+    frames, q_curr = _joint_transit(robot, q_curr, T_final, transit_steps, dt,
+                                    q_seed=q_home, tool_length=tl_to)
     all_frames.extend(frames)
- 
-    tqdm.write(
-        f"[M06]   ✓ Tool change complete — "
-        f"TCP offset = {new_tool['length']*1000:.1f} mm\n"
-    )
 
-    # ------------------------------------------------------------------
-    # STEP 6 — Return to q_home in joint space (no IK, no orientation flip)
-    # ------------------------------------------------------------------
-    # This is the critical step. The TC pose has joint-4 ≈ +90° while q_home
-    # has joint-4 = -90°.  If we return this TC pose to trajectory.py and
-    # it tries to bridge to q_home, the 180° wrist rotation is visible as the
-    # "unnecessary rotation."  By doing the return HERE, the motion is part
-    # of the tool change animation (orange) and q_tc_end == q_home, so the
-    # first machining IK is seeded cleanly.
-    # ------------------------------------------------------------------
+    # STEP 6 — return to q_home in joint space (holding new tool, no IK)
     tqdm.write("[M06]   ↩ Returning to q_home after tool change ...")
     path = np.linspace(q_curr, q_home, home_steps)
-    all_frames.extend({"q": q, "motion": "tool_change", "dt": dt} for q in path)
+    all_frames.extend({
+        "q": q, "motion": "tool_change", "dt": dt,
+        "tool_length": tl_to, "tip": _tip_pos(robot, q, tl_to),
+    } for q in path)
     q_curr = q_home.copy()
- 
+
+    # FIXED: Removed backslashes inside f-string expression
     tqdm.write(
-        f"[M06]   ✓ Tool change complete — "
-        f"TCP offset = {new_tool['length']*1000:.1f} mm\n"
+        f"[M06]   ✓ Ready — TCP offset = {new_tool['length']*1000:.1f} mm\n"
     )
- 
-    # q_curr is now exactly q_home
     return all_frames, q_curr, new_tool["length"]

@@ -19,13 +19,18 @@ def safe_rtde_shutdown(rtde_c, rtde_r, robot_ip):
     print("\nStopping Program")
     if rtde_c is not None:
         try:
+            # Decelerates if currently in servo mode; harmless if already stopped on most versions.
             rtde_c.servoStop()
         except Exception as exc:
             pass
         try:
+            # This is the important part: disconnect() alone does not necessarily
+            # terminate the uploaded UR control script on the controller.
             rtde_c.stopScript()
         except Exception as exc:
-            pass
+            print(f"stopScript() failed: {exc}")
+
+
         try:
             rtde_c.disconnect()
         except Exception as exc:
@@ -52,7 +57,7 @@ def resample_to_realtime(sparse_traj, dt=0.008):
     
     for frame in sparse_traj:
         q_target = np.array(frame["q"])
-        duration = frame.get("duration", dt)
+        duration = frame.get("dt", dt)          # "dt" is the key set by trajectory.py
         
         # Calculate how many 0.008s frames fit into this segment's duration
         n_frames = max(1, int(np.round(duration / dt)))
@@ -100,17 +105,19 @@ if __name__ == "__main__":
         print("\nProgram finished successfully.")
     else:
         unknown = result.get("unknown_codes", [])
-        print(f"\nProgram finished with {errors} errors.\nUnknown codes: {unknown}")                                     
+        print(f"\nProgram finished with {errors} errors.\nUnknown codes: {unknown}")                                   
 
     viewer(robot, q_home, joint_trajectory)
 
-    inp = input("Attempt robot control? (y/n) ")
-    if inp.lower() != 'y':
+    inp = input("Attempt robot control? (y/n)")
+    if inp.lower() != "y":
         sys.exit()
 
     print("Attempting Connection...")
+
     robot_ip = "192.168.56.2"
 
+    # Initialize interface variables outside try block for global cleanup visibility
     rtde_c = None
     rtde_r = None
 
@@ -121,6 +128,9 @@ if __name__ == "__main__":
         print("Connection successful")
         input("Start Program? ")
         
+        print("Current joints:", rtde_r.getActualQ())
+        
+        # Safely handle if trajectory is wrapped inside a tuple
         if isinstance(joint_trajectory, tuple):
             traj_list = joint_trajectory[0]
         else:
@@ -139,26 +149,29 @@ if __name__ == "__main__":
         # STEP 2: Move safely to the starting configuration
         # ---------------------------------------------------------------------
         print("\n--> Moving safely to the starting position of the trajectory...")
-        first_q = dense_path[0]["q"]
-        rtde_c.moveJ(first_q, speed=0.1, acceleration=0.1)
-        print("Arrived at the starting position.")
+        
+        first_q = np.array(traj_list[0]["q"])
+        first_q_list = first_q.tolist()
+        
+        rtde_c.moveJ(first_q_list, speed=0.1, acceleration=0.1)
         
         # ---------------------------------------------------------------------
         # STEP 3: Execute the real-time 125Hz streaming loop
         # ---------------------------------------------------------------------
         input("\nRobot is in position. Clear the workspace and press Enter to execute the path... ")
-        print("Streaming dense trajectory via servoJ...")
+        print(f"Streaming {len(dense_path)} frames via servoJ at 125 Hz...")
 
-        for frame in dense_path:
+        for idx, frame in enumerate(dense_path):
             t_start = rtde_c.initPeriod()
-            
-            # Direct transmission—no calculation lag possible
             rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, 0.1, 300)
-            
             rtde_c.waitPeriod(t_start)
-            
-        print("\nTrajectory execution complete.")
-            
+
+            if idx % 500 == 0:
+                pct = 100 * idx // len(dense_path)
+                print(f"  Progress: {idx}/{len(dense_path)} ({pct}%)")
+
+        rtde_c.servoStop()
+        print("Trajectory complete.")
     except Exception as e:
            print(f"\n[An error occurred during real robot execution]: {e}")
             
