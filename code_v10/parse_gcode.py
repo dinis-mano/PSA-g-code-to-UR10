@@ -133,9 +133,18 @@ def parse_gcode(
                 if INFO: tqdm.write(f"[Info] {n_val}: Incremental (G91)")
                 continue
 
-            if command in ('G4', 'P100'):
-                # Ignore waits
+            if command == "G4":
+                # Find the P command in the same line
+                p_val = next((p for p in line_parts if p.startswith("P")), "P0")
+                dwell_ms = float(p_val[1:])
+                raw_events.append({
+                    "type": "dwell",
+                    "duration": dwell_ms / 1000.0, # Convert ms to seconds
+                    "line": n_val
+                })
                 continue
+            if command.startswith("P") and "G4" in line_parts:
+                continue # Already handled above
 
             INCH_TO_MM = 25.4
 
