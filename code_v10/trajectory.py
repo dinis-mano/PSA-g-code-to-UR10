@@ -7,20 +7,25 @@ from tool_library import get_tool
 
 
 def _tip(robot, q, tool_length: float) -> np.ndarray:
-    # robot.fkine(q) is the pose of the GRIPPER END (because of robot.tool)
-    # Adding Tz(tool_length) moves it to the very tip of the tool.
     return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
 
 def _ik_target(wp_meters: np.ndarray, target_rot: SE3, tool_length: float) -> SE3:
-    # Use Tz here
     return SE3.Trans(wp_meters) * target_rot * SE3.Tz(-tool_length)
-
 
 def _make_SE3(R: np.ndarray, t: np.ndarray) -> SE3:
     m = np.eye(4)
     m[:3, :3] = R
     m[:3,  3] = t
     return SE3(m, check=False)
+
+def _minimize_discontinuity(q_prev, q_target):
+    """Adjust target joint angles by multiples of 2*pi to find the configuration
+    mathematically nearest to the previous joint states, avoiding wrist flips."""
+    q_adj = np.array(q_target, dtype=float)
+    for i in range(len(q_adj)):
+        diff = q_adj[i] - q_prev[i]
+        q_adj[i] -= 2 * np.pi * np.round(diff / (2 * np.pi))
+    return q_adj
 
 
 def trajectory(
@@ -37,27 +42,24 @@ def trajectory(
     current_tool_id = 0
     tool_length     = get_tool(current_tool_id)["length"]
     
-    dt_step = 0.008          # safe default (overwritten before every append below)
+    dt_step = 0.008          
     joint_trajectory: list = []
     q_prev = q_home.copy()
-    T_prev = robot.fkine(q_prev)   # gripper-end pose (robot.tool = SE3.Tx(GRIPPER_LENGTH))
-    T_home = T_prev                # cached for home events
+    T_prev = robot.fkine(q_prev)   
+    T_home = T_prev                
     reported_errors: set = set()
 
-    # ── CONSTANT SIMULATION SPEED PARAMETERS ─────────────────────────────────
-    CONSTANT_SPEED_RAD_S = 0.1  # Matches your target joint movement speed
-    # ────────────────────────────────────────────────────────────────────────
+    # CONSTANT SIMULATION SPEED PARAMETERS
+    CONSTANT_SPEED_RAD_S = 0.1  
 
-    # ── FIXED GEOMETRIC STEP PARAMETERS ──────────────────────────────────────
-    LINEAR_STEP_SIZE_METERS = 0.005  # Sparse 5mm steps to keep calculation ultra-fast
+    # FIXED GEOMETRIC STEP PARAMETERS
+    LINEAR_STEP_SIZE_METERS = 0.005  
     ANGULAR_STEP_SIZE_RAD   = 0.05   
-    # ────────────────────────────────────────────────────────────────────────
 
 
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
             for event in pbar:
-                # ── Status line ──────────────────────────────────────────────
                 pos     = event.get("pos", "-")
                 pos_str = (
                     f"[{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}]"
@@ -71,7 +73,7 @@ def trajectory(
                 # ── Dwell (G4 P...) ──────────────────────────────────────────
                 if event["type"] == "dwell":
                     joint_trajectory.append({
-                        "q": q_prev.copy(), "motion": "dwell", 
+                        "q": q_prev.copy().tolist(), "motion": "dwell", 
                         "duration": event["duration"], "dt": event["duration"],
                         "tip": _tip(robot, q_prev, tool_length),
                         "tool_length": tool_length,
@@ -80,15 +82,16 @@ def trajectory(
 
                 # ── Home ─────────────────────────────────────────────────────
                 if event["type"] == "home":
-                    path = np.linspace(q_prev, q_home, N_interp)
-                    dt_step = 2.0 / N_interp # Safe 2-second homing move
+                    adjusted_q_home = _minimize_discontinuity(q_prev, q_home)
+                    path = np.linspace(q_prev, adjusted_q_home, N_interp)
+                    dt_step = 2.0 / N_interp 
                     for q in path:
                         joint_trajectory.append({
-                            "q": q, "motion": "rapid", "dt": dt_step,
+                            "q": q.tolist(), "motion": "rapid", "dt": dt_step,
                             "tip": _tip(robot, q, tool_length),
                             "tool_length": tool_length,
                         })
-                    q_prev = q_home.copy()
+                    q_prev = adjusted_q_home.copy()
                     T_prev = T_home
                     continue
 
@@ -96,7 +99,6 @@ def trajectory(
                 if event["type"] == "reorient":
                     phys_tip = _tip(robot, q_prev, tool_length)
 
-                    # SLERP pivots around the physical tip
                     T_slerp_start = _make_SE3(T_prev.R, phys_tip)
                     T_slerp_end   = _make_SE3(event["rot"].R, phys_tip)
 
@@ -120,18 +122,18 @@ def trajectory(
                         sol        = robot.ikine_LM(T_ik_step, q0=q_prev,
                                                     tol=1e-4, ilimit=100)
                         if sol.success:
+                            q_smooth = _minimize_discontinuity(q_prev, sol.q)
                             joint_trajectory.append({
-                                "q": sol.q, "motion": "reorient", "dt": dt_step,
-                                "tip": _tip(robot, sol.q, tool_length),
+                                "q": q_smooth.tolist(), "motion": "reorient", "dt": dt_step,
+                                "tip": _tip(robot, q_smooth, tool_length),
                                 "tool_length": tool_length,
                             })
-                            q_prev = sol.q
+                            q_prev = q_smooth
                         else:
                             reported_errors.add(
                                 f"IK Fail (Reorient) at {event['line']}"
                             )
 
-                    # T_prev = gripper-end pose at new orientation, same physical tip
                     T_prev = T_ik_step
                     continue
 
@@ -146,7 +148,7 @@ def trajectory(
 
                     current_tool_id = event["to_tool"]
                     tool_length     = new_length
-                    q_prev          = q_tc_end
+                    q_prev          = _minimize_discontinuity(q_prev, q_tc_end)
                     T_prev          = robot.fkine(q_prev)
                     continue
 
@@ -154,7 +156,6 @@ def trajectory(
                 wp_meters  = event["pos"] * scale + np.asarray(offset)
                 target_rot = event["rot"]
 
-                # IK target: position the GRIPPER END so the TOOL TIP lands at wp_meters
                 T_ik_target = _ik_target(wp_meters, target_rot, tool_length)
 
                 dist = np.linalg.norm(T_ik_target.t - T_prev.t)
@@ -164,11 +165,9 @@ def trajectory(
 
                 num_steps = max(2, int(dist / LINEAR_STEP_SIZE_METERS))
                 
-                # Fetch exact velocity requested by the G-code
                 current_vel = event.get("vel", vel)
                 if current_vel <= 0: current_vel = 0.01
 
-                # Calculate exactly how much time this step needs to match the G-Code feedrate
                 total_time = dist / current_vel
                 dt_step = total_time / num_steps
 
@@ -177,16 +176,17 @@ def trajectory(
                     if not sol.success: sol = robot.ikine_min(T_ik_target, q0=q_prev) 
                     
                     if sol.success:
-                        path = np.linspace(q_prev, sol.q, num_steps)
+                        q_target_smooth = _minimize_discontinuity(q_prev, sol.q)
+                        path = np.linspace(q_prev, q_target_smooth, num_steps)
                         for q in path:
                             joint_trajectory.append({
-                                "q": q, "motion": "rapid", "dt": dt_step,
+                                "q": q.tolist(), "motion": "rapid", "dt": dt_step,
                                 "tip": _tip(robot, q, tool_length),
                                 "tool_length": tool_length,
                             })
-                        q_prev = sol.q
+                        q_prev = q_target_smooth
 
-                else:   # linear / circular — SLERP on gripper-end poses
+                else:   
                     T_start = T_prev
                     for i in range(num_steps):
                         s        = i / max(num_steps - 1, 1)
@@ -194,12 +194,13 @@ def trajectory(
                         sol      = robot.ikine_LM(T_step, q0=q_prev,
                                                   tol=1e-4, ilimit=100)
                         if sol.success:
+                            q_smooth = _minimize_discontinuity(q_prev, sol.q)
                             joint_trajectory.append({
-                                "q": sol.q, "motion": event["motion"], "dt": dt_step,
-                                "tip": _tip(robot, sol.q, tool_length),
+                                "q": q_smooth.tolist(), "motion": event["motion"], "dt": dt_step,
+                                "tip": _tip(robot, q_smooth, tool_length),
                                 "tool_length": tool_length,
                             })
-                            q_prev = sol.q
+                            q_prev = q_smooth
                         else:
                             reported_errors.add(
                                 f"IK Fail (Linear) at {event['line']}"

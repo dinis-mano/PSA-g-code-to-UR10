@@ -99,8 +99,6 @@ def parse_gcode(
                 continue
 
             # Work plane (Tip Rotation)
-            # Emit a "reorient" event only when the plane actually changes so
-            # trajectory.py can rotate the wrist in-place (tip stays fixed).
             if command in ("G17",):
                 if current_plane != "G17":
                     current_plane = "G17"
@@ -134,17 +132,16 @@ def parse_gcode(
                 continue
 
             if command == "G4":
-                # Find the P command in the same line
                 p_val = next((p for p in line_parts if p.startswith("P")), "P0")
                 dwell_ms = float(p_val[1:])
                 raw_events.append({
                     "type": "dwell",
-                    "duration": dwell_ms / 1000.0, # Convert ms to seconds
+                    "duration": dwell_ms / 1000.0, 
                     "line": n_val
                 })
                 continue
             if command.startswith("P") and "G4" in line_parts:
-                continue # Already handled above
+                continue 
 
             INCH_TO_MM = 25.4
 
@@ -163,13 +160,10 @@ def parse_gcode(
                 case "J":
                     j_val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                 case "K":
-                    # K = Z-axis arc offset, needed for G18 (XZ) and G19 (YZ) arcs.
-                    # Previously ignored with 'pass' — that caused G19 arcs to be
-                    # computed as 360° XY circles (the "Fibonacci spiral" bug).
                     k_val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                 case "F":
                     new_vel = float(command[1:])
-                    vel = min(new_vel, VEL)/ 60000   # mm/min → m/s
+                    vel = min(new_vel, VEL)/ 60000   
                     if INFO: tqdm.write(f"[Info] {n_val}: Feed → {vel:.4f} m/s")
                 case "S":
                     tqdm.write(f"[Warning] {n_val}: No spindle. Ignoring '{command}'")
@@ -207,7 +201,7 @@ def parse_gcode(
                 k_offset  = k_val,
                 direction = modal_motion,
                 N_arc     = N_arc,
-                plane     = active_plane,   # ← critical: pass the active plane
+                plane     = active_plane,   
             )
             for pt in arc_points:
                 raw_events.append({
@@ -220,7 +214,30 @@ def parse_gcode(
                 })
 
             previous_position = current_position.copy()
-            i_val, j_val, k_val = 0.0, 0.0, 0.0   # reset all three
+            i_val, j_val, k_val = 0.0, 0.0, 0.0   
+
+    # ── FORCE HOME AND UNLOAD TOOL SAFETY GUARANTEE ──────────────────────────
+    # 1. Enforce that the robot always records a home event at script conclusion
+    if not raw_events or raw_events[-1]["type"] != "home":
+        if INFO:
+            tqdm.write("[Info] End of script reached. Injecting mandatory Return-To-Home sequence.")
+        raw_events.append({
+            "type": "home", 
+            "line": "Forced End-Of-Program Protection"
+        })
+
+    # 2. Enforce that any active tool is returned to Tool 0 (No Tool) after going home
+    if current_tool_id != 0:
+        if INFO:
+            tqdm.write(f"[Info] Forcing active tool T{current_tool_id:02d} to be safely unmounted (Tool 0).")
+        raw_events.append({
+            "type":      "tool_change",
+            "from_tool": current_tool_id,
+            "to_tool":   0,
+            "line":      "Forced End-Of-Program Protection",
+        })
+        current_tool_id = 0
+    # ─────────────────────────────────────────────────────────────────────────
 
     if dry_run:
         return {"events": raw_events, "errors": errors, "unknown_codes": unknown_codes}
@@ -228,20 +245,8 @@ def parse_gcode(
 
 
 def generate_arc(start, end, i_offset, j_offset, k_offset, direction, N_arc, plane="G17"):
-    """
-    Approximate an arc as N_arc linear waypoints, respecting the active plane.
-
-    G17  XY plane  — centre offset by (I, J);  arc in X/Y, Z interpolated linearly
-    G18  XZ plane  — centre offset by (I, K);  arc in X/Z, Y interpolated linearly
-    G19  YZ plane  — centre offset by (J, K);  arc in Y/Z, X interpolated linearly
-
-    G2 = clockwise (angle decreasing), G3 = counter-clockwise (angle increasing).
-    Clockwise/CCW definition is from the positive normal of the active plane:
-      G17: viewed from +Z  G18: viewed from +Y  G19: viewed from +X
-    """
-
+    """Approximates an arc as N_arc linear waypoints, respecting the active plane."""
     if plane == "G18":
-        # ---- XZ plane ----
         cx = start[0] + i_offset
         cz = start[2] + k_offset
         r  = np.linalg.norm([start[0]-cx, start[2]-cz])
@@ -261,8 +266,6 @@ def generate_arc(start, end, i_offset, j_offset, k_offset, direction, N_arc, pla
         return pts
 
     elif plane == "G19":
-        # ---- YZ plane ----
-        # Centre: start + (J, K) offsets in the Y and Z directions
         cy = start[1] + j_offset
         cz = start[2] + k_offset
         r  = np.linalg.norm([start[1]-cy, start[2]-cz])
@@ -282,7 +285,6 @@ def generate_arc(start, end, i_offset, j_offset, k_offset, direction, N_arc, pla
         return pts
 
     else:
-        # ---- G17: XY plane (default) ----
         cx = start[0] + i_offset
         cy = start[1] + j_offset
         r  = np.linalg.norm([start[0]-cx, start[1]-cy])
