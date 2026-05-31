@@ -36,7 +36,11 @@ INFO            = config_data.get("INFO", False)
 TOOL_INFO       = config_data.get("TOOL_INFO", True)
 Q_HOME          = config_data.get("Q_HOME", [0, -1.5708, 1.5708, -1.5708, -1.5708, 0])
 SCALE           = config_data.get("SCALE", 0.001)
-OFFSET          = tuple(config_data.get("OFFSET", [0.5, 0.0, 0.3]))
+
+# Dynamically invert the X coordinate to make it symmetric to what is inside config.json
+_raw_offset     = config_data.get("OFFSET", [0.5, 0.0, 0.3])
+OFFSET          = (-_raw_offset[0], _raw_offset[1], _raw_offset[2])
+
 VEL             = config_data.get("VEL", 3000.0)
 RAPID_VEL       = config_data.get("RAPID_VEL", 9000.0)
 ACC             = config_data.get("ACC", 0.3)

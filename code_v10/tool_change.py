@@ -46,8 +46,8 @@ _TC_ORIENT = SE3.Ry(np.pi/2)
 
 
 def _tip_pos(robot, q, tool_length: float) -> np.ndarray:
-    """Cartesian position of the tool tip given joint config and tool length."""
-    return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
+    # Changed to return the exact tool flange tip position without offsets
+    return robot.fkine(q).t
  
  
 # ---------------------------------------------------------------------------

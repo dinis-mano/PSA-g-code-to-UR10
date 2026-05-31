@@ -93,7 +93,8 @@ def viewer(robot, q_home, joint_trajectory):
     choice = input("Select [1/2]: ").strip()
  
     env = swift.Swift()
-    env.launch(realtime=False)  # Disabled clock pacing at engine launch level
+    env.launch(realtime=False)
+    
     env.add(robot)
     robot.q = q_home
     env.step(0)
@@ -173,7 +174,6 @@ def _hybrid(env, robot, q_home, joint_trajectory):
                     T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
                     tool_cyl.T = T_tool_center
 
-                # env.step(0) updates browser canvas assets instantly without timer calculations
                 env.step(0)
 
     except ConnectionClosedOK:
@@ -239,7 +239,6 @@ def _progressive(env, robot, q_home, joint_trajectory):
                     T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
                     tool_cyl.T = T_tool_center
                 
-                # Push elements instantly to WebGL with 0 timer delays
                 env.step(0)
  
     except ConnectionClosedOK:
