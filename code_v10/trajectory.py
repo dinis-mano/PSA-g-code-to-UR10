@@ -2,15 +2,16 @@ import numpy as np
 from tqdm import tqdm
 from spatialmath import SE3
 from config import N_INTERP, ACC, VEL, SCALE, OFFSET, GRIPPER_LENGTH, REORIENT_VEL
-from tool_change import generate_tool_change_trajectory
-from tool_library import get_tool
+from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
 
+# Vertical approach orientation for tool changes
+_TC_ORIENT = SE3.Ry(np.pi/2)
 
 def _tip(robot, q, tool_length: float) -> np.ndarray:
+    # Restored to track the physical tool tip for the visualizer
     return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
 
 def _ik_target(wp_meters: np.ndarray, target_rot: SE3, tool_length: float) -> SE3:
-    # FIX: Changed SE3.Tz to SE3.Tx to match the physical tool extension axis
     return SE3.Trans(wp_meters) * target_rot * SE3.Tx(-tool_length)
 
 def _make_SE3(R: np.ndarray, t: np.ndarray) -> SE3:
@@ -28,6 +29,47 @@ def _minimize_discontinuity(q_prev, q_target):
         q_adj[i] -= 2 * np.pi * np.round(diff / (2 * np.pi))
     return q_adj
 
+def _joint_transit(robot, q_from, T_target, n_steps, dt, q_seed, tool_length, status, label):
+    status.set_description_str(f"[M06] {label}")
+    sol = robot.ikine_LM(T_target, q0=q_seed, tol=1e-4, ilimit=500)
+    if not sol.success:
+        return [], q_from
+    q_target = _minimize_discontinuity(q_from, sol.q)
+    path = np.linspace(q_from, q_target, n_steps)
+    frames = []
+    for q in path:
+        frames.append({
+            "q": q.tolist(),
+            "motion": "tool_change",
+            "dt": dt,
+            "tool_length": tool_length,
+            "tip": _tip(robot, q, tool_length),
+        })
+    return frames, q_target
+
+def _cartesian_move(robot, q_from, T_start, T_end, vel, dt, tool_length, status, label):
+    dist = float(np.linalg.norm(T_end.t - T_start.t))
+    if dist < 1e-6: return [], q_from
+    num_steps = max(3, int(dist / vel / dt))
+    q_curr = q_from.copy()
+    frames = []
+    for i in range(num_steps):
+        s = (i + 1) / num_steps
+        pos = T_start.t + (T_end.t - T_start.t) * s
+        T_i = SE3.Trans(pos) * _TC_ORIENT
+        status.set_description_str(f"[M06] {label} ({int(s*100)}%)")
+        sol = robot.ikine_LM(T_i, q0=q_curr, tol=1e-4, ilimit=500)
+        if sol.success:
+            q_smooth = _minimize_discontinuity(q_curr, sol.q)
+            frames.append({
+                "q": q_smooth.tolist(),
+                "motion": "tool_change",
+                "dt": dt,
+                "tool_length": tool_length,
+                "tip": _tip(robot, q_smooth, tool_length),
+            })
+            q_curr = q_smooth
+    return frames, q_curr
 
 def trajectory(
     robot,
@@ -140,16 +182,103 @@ def trajectory(
 
                 # ── Tool change (M06) ─────────────────────────────────────────
                 if event["type"] == "tool_change":
-                    tc_frames, q_tc_end, new_length = generate_tool_change_trajectory(
-                        robot, q_prev,
-                        event["from_tool"], event["to_tool"],
-                        q_home=q_home, dt=dt_step,
-                    )
-                    joint_trajectory.extend(tc_frames)
+                    current_tool_id = event["from_tool"]
+                    new_tool_id     = event["to_tool"]
+                    current_tool    = get_tool(current_tool_id)
+                    new_tool        = get_tool(new_tool_id)
+                    tl_from         = current_tool["length"]
+                    tl_to           = new_tool["length"]
 
-                    current_tool_id = event["to_tool"]
-                    tool_length     = new_length
-                    q_prev          = _minimize_discontinuity(q_prev, q_tc_end)
+                    transit_z     = MAGAZINE["transit_z"]
+                    insert_vel    = MAGAZINE["insert_vel"]
+                    retract_vel   = MAGAZINE["retract_vel"]
+                    transit_steps = MAGAZINE["transit_steps"]
+                    home_steps    = MAGAZINE["home_steps"]
+                    tc_dt         = 0.02
+
+                    status.set_description_str(f"[M06] Returning to q_home...")
+                    
+                    # STEP 0 — return to q_home
+                    adj_q_home = _minimize_discontinuity(q_prev, q_home)
+                    path = np.linspace(q_prev, adj_q_home, home_steps)
+                    for q in path:
+                        joint_trajectory.append({
+                            "q": q.tolist(), "motion": "tool_change", "dt": tc_dt,
+                            "tool_length": tl_from, "tip": _tip(robot, q, tl_from),
+                        })
+                    q_curr = adj_q_home.copy()
+
+                    # STEP 1 — lift to transit height
+                    T_home = robot.fkine(q_home)
+                    T_lift = SE3.Trans([T_home.t[0], T_home.t[1], transit_z]) * _TC_ORIENT
+                    frames, q_curr = _joint_transit(robot, q_curr, T_lift, transit_steps, tc_dt, q_home, tl_from, status, "Lifting to transit height")
+                    joint_trajectory.extend(frames)
+
+                    # STEP 2 — return old tool
+                    if current_tool_id != 0 and current_tool["pos"] is not None:
+                        app_pos, slot_pos = slot_positions(current_tool_id)
+                        T_app = SE3.Trans(app_pos) * _TC_ORIENT
+                        T_slot = SE3.Trans(slot_pos) * _TC_ORIENT
+
+                        frames, q_curr = _joint_transit(robot, q_curr, T_app, transit_steps, tc_dt, q_home, tl_from, status, f"Approaching slot T{current_tool_id:02d}")
+                        joint_trajectory.extend(frames)
+
+                        T_above = robot.fkine(q_curr)
+                        frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, tl_from, status, "Inserting tool")
+                        joint_trajectory.extend(frames)
+
+                        TOOLS[current_tool_id]["in_slot"] = True
+
+                        T_now = robot.fkine(q_curr)
+                        frames, q_curr = _cartesian_move(robot, q_curr, T_now, T_app, retract_vel, tc_dt, 0.0, status, "Retracting empty gripper")
+                        joint_trajectory.extend(frames)
+
+                    # STEP 3 — lift to transit
+                    T_now2 = robot.fkine(q_curr)
+                    T_transit = SE3.Trans([T_now2.t[0], T_now2.t[1], transit_z]) * _TC_ORIENT
+                    frames, q_curr = _joint_transit(robot, q_curr, T_transit, transit_steps, tc_dt, q_home, 0.0, status, "Lifting to transit height")
+                    joint_trajectory.extend(frames)
+
+                    # STEP 4 — pick up new tool
+                    if new_tool_id != 0 and new_tool["pos"] is not None:
+                        app_pos, slot_pos = slot_positions(new_tool_id)
+                        T_app = SE3.Trans(app_pos) * _TC_ORIENT
+                        T_slot = SE3.Trans(slot_pos) * _TC_ORIENT
+
+                        frames, q_curr = _joint_transit(robot, q_curr, T_app, transit_steps, tc_dt, q_home, 0.0, status, f"Approaching slot T{new_tool_id:02d}")
+                        joint_trajectory.extend(frames)
+
+                        T_above = robot.fkine(q_curr)
+                        frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, 0.0, status, "Moving to grip")
+                        joint_trajectory.extend(frames)
+
+                        TOOLS[new_tool_id]["in_slot"] = False
+
+                        T_now3 = robot.fkine(q_curr)
+                        # tool_length switches to tl_to right here, perfectly fixing the visual 'jump'
+                        frames, q_curr = _cartesian_move(robot, q_curr, T_now3, T_app, retract_vel, tc_dt, tl_to, status, "Extracting new tool")
+                        joint_trajectory.extend(frames)
+
+                    # STEP 5 — final lift
+                    T_now4 = robot.fkine(q_curr)
+                    T_final = SE3.Trans([T_now4.t[0], T_now4.t[1], transit_z]) * _TC_ORIENT
+                    frames, q_curr = _joint_transit(robot, q_curr, T_final, transit_steps, tc_dt, q_home, tl_to, status, "Lifting to transit height")
+                    joint_trajectory.extend(frames)
+
+                    # STEP 6 — return to q_home
+                    status.set_description_str("[M06] Returning to q_home...")
+                    adj_q_home2 = _minimize_discontinuity(q_curr, q_home)
+                    path = np.linspace(q_curr, adj_q_home2, home_steps)
+                    for q in path:
+                        joint_trajectory.append({
+                            "q": q.tolist(), "motion": "tool_change", "dt": tc_dt,
+                            "tool_length": tl_to, "tip": _tip(robot, q, tl_to),
+                        })
+                    q_curr = adj_q_home2.copy()
+
+                    current_tool_id = new_tool_id
+                    tool_length     = tl_to
+                    q_prev          = q_curr
                     T_prev          = robot.fkine(q_prev)
                     continue
 

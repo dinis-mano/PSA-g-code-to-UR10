@@ -170,7 +170,7 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     output_dir.mkdir(parents=True, exist_ok=True)
     local_script = output_dir / REMOTE_SCRIPT_FILENAME
 
-    print("\n[1/4] A gerar ficheiro URScript local...")
+    print("\nA gerar ficheiro URScript local...")
     script_path = write_servoj_script(
         dense_path,
         local_script,
@@ -181,8 +181,8 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
         gain=300,
     )
 
-    print(f"      Ficheiro criado: {script_path}")
-    print(f"      Frames exportadas: {len(dense_path)}")
+    print(f"Ficheiro criado: {script_path}")
+    print(f"Frames exportadas: {len(dense_path)}")
 
     print("\n[2/4] Estado atual do robô via Dashboard:")
     try:
