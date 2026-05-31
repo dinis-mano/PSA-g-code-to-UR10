@@ -234,7 +234,7 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     return script_path
 
 
-def run_old_rtde_streaming_mode(joint_trajectory):
+def rtde_streaming_mode(joint_trajectory):
     """
     Original RTDE streaming execution mode kept as fallback. This preserves the
     current VS Code behaviour if you still need it for testing.
@@ -250,8 +250,6 @@ def run_old_rtde_streaming_mode(joint_trajectory):
 
         print("Connection successful")
         input("Start Program? ")
-
-        print("Current joints:", rtde_r.getActualQ())
 
         if isinstance(joint_trajectory, tuple):
             traj_list = joint_trajectory[0]
@@ -351,7 +349,7 @@ if __name__ == "__main__":
         dense_path = resample_to_realtime(traj_list, dt=SERVO_DT)
         upload_and_start_robot_program(dense_path)
     elif mode == "2":
-        run_old_rtde_streaming_mode(joint_trajectory)
+        rtde_streaming_mode(joint_trajectory)
     else:
         print("A sair sem executar no robô.")
 
