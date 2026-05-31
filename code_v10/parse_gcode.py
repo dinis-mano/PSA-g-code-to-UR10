@@ -201,7 +201,7 @@ def parse_gcode(
                 k_offset  = k_val,
                 direction = modal_motion,
                 N_arc     = N_arc,
-                plane     = active_plane,   
+                plane     = current_plane,
             )
             for pt in arc_points:
                 raw_events.append({

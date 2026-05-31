@@ -7,12 +7,11 @@ from tool_library import get_tool
 
 
 def _tip(robot, q, tool_length: float) -> np.ndarray:
-    # Changed to return the exact tool flange tip position without offsets
-    return robot.fkine(q).t
+    return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
 
 def _ik_target(wp_meters: np.ndarray, target_rot: SE3, tool_length: float) -> SE3:
-    # Changed to target the tool flange directly without subtracting tool length
-    return SE3.Trans(wp_meters) * target_rot
+    # FIX: Changed SE3.Tz to SE3.Tx to match the physical tool extension axis
+    return SE3.Trans(wp_meters) * target_rot * SE3.Tx(-tool_length)
 
 def _make_SE3(R: np.ndarray, t: np.ndarray) -> SE3:
     m = np.eye(4)
@@ -108,8 +107,9 @@ def trajectory(
                     cos_val = np.clip((np.trace(R_diff) - 1) / 2, -1.0, 1.0)
                     angle   = float(np.arccos(cos_val))
                     if angle < 1e-4:
-                        # Removed the tool offset transformations here
-                        T_prev = _make_SE3(event["rot"].R, T_prev.t)
+                        T_prev = _make_SE3(event["rot"].R,
+                                           T_prev.t - T_prev.R @ np.array([tool_length, 0, 0])
+                                           + event["rot"].R @ np.array([tool_length, 0, 0]))
                         continue
 
                     num_steps = max(2, int(angle / ANGULAR_STEP_SIZE_RAD))
@@ -119,8 +119,7 @@ def trajectory(
                     for i in range(num_steps):
                         s          = i / max(num_steps - 1, 1)
                         T_at_tip   = T_slerp_start.interp(T_slerp_end, s)
-                        # Reorient cleanly around the flange tip instead of tool length
-                        T_ik_step  = T_at_tip
+                        T_ik_step  = T_at_tip * SE3.Tx(-tool_length)
                         sol        = robot.ikine_LM(T_ik_step, q0=q_prev,
                                                     tol=1e-4, ilimit=100)
                         if sol.success:
