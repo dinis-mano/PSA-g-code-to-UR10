@@ -324,7 +324,6 @@ if __name__ == "__main__":
     inp = input("Viewer? ")
     if inp.lower() == "y":
         try:
-            print("\nLaunching Swift Viewer...")
             viewer(robot, q_home, joint_trajectory)
         except KeyboardInterrupt:
             print("\n[Info] Visualization skipped/interrupted by user via terminal (Ctrl+C).")
