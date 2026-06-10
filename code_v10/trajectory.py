@@ -8,11 +8,12 @@ from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
 _TC_ORIENT = SE3.Ry(np.pi/2)
 
 def _tip(robot, q, tool_length: float) -> np.ndarray:
-    # Restored to track the physical tool tip for the visualizer
-    return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
+    # Changed from Tx to Tz to track along the true tool Z-axis
+    return (robot.fkine(q) * SE3.Tz(GRIPPER_LENGTH + tool_length)).t
 
 def _ik_target(wp_meters: np.ndarray, target_rot: SE3, tool_length: float) -> SE3:
-    return SE3.Trans(wp_meters) * target_rot * SE3.Tx(-tool_length)
+    # Changed from Tx to Tz to apply tool offset along the tool Z-axis
+    return SE3.Trans(wp_meters) * target_rot * SE3.Tz(-tool_length)
 
 def _make_SE3(R: np.ndarray, t: np.ndarray) -> SE3:
     m = np.eye(4)
@@ -150,8 +151,8 @@ def trajectory(
                     angle   = float(np.arccos(cos_val))
                     if angle < 1e-4:
                         T_prev = _make_SE3(event["rot"].R,
-                                           T_prev.t - T_prev.R @ np.array([tool_length, 0, 0])
-                                           + event["rot"].R @ np.array([tool_length, 0, 0]))
+                                           T_prev.t - T_prev.R @ np.array([0, 0, tool_length])
+                                           + event["rot"].R @ np.array([0, 0, tool_length]))
                         continue
 
                     num_steps = max(2, int(angle / ANGULAR_STEP_SIZE_RAD))
@@ -161,7 +162,7 @@ def trajectory(
                     for i in range(num_steps):
                         s          = i / max(num_steps - 1, 1)
                         T_at_tip   = T_slerp_start.interp(T_slerp_end, s)
-                        T_ik_step  = T_at_tip * SE3.Tx(-tool_length)
+                        T_ik_step  = T_at_tip * SE3.Tz(-tool_length)
                         sol        = robot.ikine_LM(T_ik_step, q0=q_prev,
                                                     tol=1e-4, ilimit=100)
                         if sol.success:
@@ -255,7 +256,6 @@ def trajectory(
                         TOOLS[new_tool_id]["in_slot"] = False
 
                         T_now3 = robot.fkine(q_curr)
-                        # tool_length switches to tl_to right here, perfectly fixing the visual 'jump'
                         frames, q_curr = _cartesian_move(robot, q_curr, T_now3, T_app, retract_vel, tc_dt, tl_to, status, "Extracting new tool")
                         joint_trajectory.extend(frames)
 

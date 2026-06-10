@@ -16,10 +16,10 @@ json_path = os.path.join(BASE_DIR, "config.json")
 DEFAULT_SETTINGS = {
     "INFO": False, "TOOL_INFO": True,
     "Q_HOME": [0, -1.5708, 1.5708, -1.5708, -1.5708, 0],
-    "SCALE": 0.001, "OFFSET": [0.5, 0.0, 0.3],
+    "SCALE": 0.001, "OFFSET": [-0.82357, 0.03222, 0.07933],
     "VEL": 3000.0, "RAPID_VEL": 9000.0, "ACC": 0.3,
     "N_INTERP": 75, "N_ARC": 20, "MIN_TRAJ_SIZE": 0.001,
-    "GRIPPER_LENGTH": 0.10112, "TOOL_RADIUS": 0.010,
+    "GRIPPER_LENGTH": 0.100, "TOOL_RADIUS": 0.010,
     "INITIAL_TOOL_ID": 0, "REORIENT_VEL": 0.5,
     "RENDER_EVERY": 3, "COALESCE_ANGLE": 3.0
 }
@@ -37,17 +37,17 @@ TOOL_INFO       = config_data.get("TOOL_INFO", True)
 Q_HOME          = config_data.get("Q_HOME", [0, -1.5708, 1.5708, -1.5708, -1.5708, 0])
 SCALE           = config_data.get("SCALE", 0.001)
 
-# Dynamically invert the X coordinate to make it symmetric to what is inside config.json
-_raw_offset     = config_data.get("OFFSET", [0.5, 0.0, 0.3])
-OFFSET          = (-_raw_offset[0], _raw_offset[1], _raw_offset[2])
+# Map clean raw offsets from your WCS directly without manual sign changes
+_raw_offset     = config_data.get("OFFSET")
+OFFSET          = (-_raw_offset[0]-0.057, -_raw_offset[1]-0.008, _raw_offset[2]-0.030)
 
-VEL             = config_data.get("VEL", 3000.0)
+VEL             = config_data.get("VEL")
 RAPID_VEL       = config_data.get("RAPID_VEL", 9000.0)
 ACC             = config_data.get("ACC", 0.3)
 N_INTERP        = config_data.get("N_INTERP", 75)
 N_ARC           = config_data.get("N_ARC", 20)
-MIN_TRAJ_SIZE   = config_data.get("MIN_TRAJ_SIZE", 0.001)
-GRIPPER_LENGTH  = config_data.get("GRIPPER_LENGTH", 0.10112)
+MIN_TRAJ_SIZE   = config_data.get("MIN_TRAJ_SIZE")
+GRIPPER_LENGTH  = config_data.get("GRIPPER_LENGTH")
 TOOL_RADIUS     = config_data.get("TOOL_RADIUS", 0.010)
 INITIAL_TOOL_ID = config_data.get("INITIAL_TOOL_ID", 0)
 REORIENT_VEL    = config_data.get("REORIENT_VEL", 0.5)

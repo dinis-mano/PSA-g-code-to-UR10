@@ -32,7 +32,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 MAGAZINE = {
     # Z height of the seated tool-tip inside the slot (metres, robot base frame)
-    "slot_z": 0.25,
+    "slot_z": 0.221-0.035,
     # How far above the slot to hover before/after insert (metres)
     "approach_clearance": 0.08,
     # Safe transit Z — robot moves at this height between slots and workpiece
@@ -42,9 +42,9 @@ MAGAZINE = {
     # Cartesian speed for retract after pick/deposit (m/s)
     "retract_vel": 0.04,
     # Joint-space interpolation steps for fast transits
-    "transit_steps": 40,
+    "transit_steps": 150, #40,
     # Joint-space steps for return to q_home at start of tool change
-    "home_steps": 50,
+    "home_steps": 200, #50,
 }
  
 # ---------------------------------------------------------------------------
@@ -69,55 +69,18 @@ TOOLS: dict[int, dict] = {
         "pos":     None,
         "in_slot": False,
     },
-    # T1 … T6 — physical tools seated in the magazine
-    # x = 0.70 m (forward), y spaced 0.10 m apart, z = slot_z
     1: {
-        "name":    "Drill Ø6 mm",
-        "length":  0.082,
+        "name":    "Caneta 1",
+        "length":  0.11238+0.03888,
         "radius":  0.003,
-        "pos":     [0.62, 0.40, MAGAZINE["slot_z"]],
+        "pos":     [-0.54960-0.002, -0.58012+0.012, MAGAZINE["slot_z"]+0.2],
         "in_slot": True,
     },
     2: {
-        "name":    "End Mill Ø8 mm",
-        "length":  0.096,
+        "name":    "Caneta 2",
+        "length":  0.11159,
         "radius":  0.004,
-        "pos":     [0.62, 0.42, MAGAZINE["slot_z"]],
-        "in_slot": True,
-    },
-    3: {
-        "name":    "Ball End Mill Ø6 mm",
-        "length":  0.091,
-        "radius":  0.003,
-        "pos":     [0.62, 0.44, MAGAZINE["slot_z"]],
-        "in_slot": True,
-    },
-    4: {
-        "name":    "Face Mill Ø25 mm",
-        "length":  0.072,
-        "radius":  0.0125,
-        "pos":     [0.62, 0.46, MAGAZINE["slot_z"]],
-        "in_slot": True,
-    },
-    5: {
-        "name":    "Chamfer Mill 45°",
-        "length":  0.085,
-        "radius":  0.005,
-        "pos":     [0.62, 0.48, MAGAZINE["slot_z"]],
-        "in_slot": True,
-    },
-    6: {
-        "name":    "Tapping Head M6",
-        "length":  0.110,
-        "radius":  0.003,
-        "pos":     [0.62, 0.50, MAGAZINE["slot_z"]],
-        "in_slot": True,
-    },
-    7: {
-        "name":    "Caneta Standard",
-        "length":  0.12931,
-        "radius":  0.010,
-        "pos":     [0.62, 0.52, MAGAZINE["slot_z"]],
+        "pos":     [-0.61066-0.002, -0.58156+0.012, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
 }
@@ -149,7 +112,10 @@ def slot_positions(tool_id: int) -> tuple[np.ndarray, np.ndarray]:
     tool = get_tool(tool_id)
     if tool["pos"] is None:
         raise ValueError(f"Tool T{tool_id:02d} has no physical slot.")
-    slot_pos     = np.array(tool["pos"], dtype=float)
+    
+    raw_pos = np.array(tool["pos"], dtype=float)
+    slot_pos     = np.array([-raw_pos[0], -raw_pos[1], raw_pos[2]], dtype=float)
+
     approach_pos = slot_pos.copy()
     approach_pos[2] += MAGAZINE["approach_clearance"]
     return approach_pos, slot_pos
