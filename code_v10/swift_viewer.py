@@ -103,36 +103,40 @@ def viewer(robot, q_home, joint_trajectory):
     try:
         for i, frame in enumerate(tqdm(joint_trajectory, desc="Visualizing", smoothing=0.1)):
             tip = frame["tip"]
-            
+            is_dwell = frame.get("motion") == "dwell"
+
             render_len = frame.get("tool_length", 0.0)
             if not np.isclose(render_len, current_tool_length, atol=1e-4):
-                # FIX: Instead of calling env.remove() which breaks Swift's scene tree,
-                # we teleport the old tool far underground out of sight.
                 if current_tool_length > 0 and tool_cyl is not None:
                     tool_cyl.T = SE3.Trans(0, 0, -99.0)
-                
                 current_tool_length = render_len
                 if current_tool_length > 0:
                     tool_cyl = sg.Cylinder(radius=TOOL_RADIUS, length=current_tool_length, color=[0.2, 0.2, 0.8])
                     env.add(tool_cyl)
- 
+
             if np.linalg.norm(tip - prev_tip) > MIN_TRAJ_SIZE:
                 coalescer.add(prev_tip, tip, _motion_color(frame["motion"]), frame["motion"])
                 prev_tip = tip.copy()
- 
-            # OPTIMIZATION: Bypassing internal mesh updates for skipped frames
-            if i % RENDER_EVERY == 0 or i == len(joint_trajectory) - 1:
+
+            # Force render for dwells, otherwise use the skip-rule
+            if is_dwell or i % RENDER_EVERY == 0 or i == len(joint_trajectory) - 1:
                 robot.q = frame["q"]
                 T_tcp = robot.fkine(robot.q)
-                
+
                 T_gripper_center = T_tcp * SE3.Tx(GRIPPER_LENGTH / 2) * SE3.Ry(np.pi / 2)
                 gripper_cyl.T = T_gripper_center
 
                 if current_tool_length > 0 and tool_cyl is not None:
                     T_tool_center = T_tcp * SE3.Tx(GRIPPER_LENGTH + current_tool_length / 2) * SE3.Ry(np.pi / 2)
                     tool_cyl.T = T_tool_center
-                
+
                 env.step(0)
+
+                if is_dwell:
+                    # Cap the visible pause so you don't slow down playback excessively
+                    visible_pause = min(frame.get("duration", 0.0), 1.5)
+                    if visible_pause > 0:
+                        time.sleep(visible_pause)
  
     except ConnectionClosedOK:
         tqdm.write("\n[Info] Viewer closed by user.")

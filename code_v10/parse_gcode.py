@@ -148,7 +148,7 @@ def parse_gcode(
             match command[0]:
                 case "X":
                     val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
-                    current_position[0] = current_position[0] + val if incremental_mode else val
+                    current_position[0] = current_position[0] - val if incremental_mode else -val  #Simetrico em X por causa da orientação do UR10
                 case "Y":
                     val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                     current_position[1] = current_position[1] + val if incremental_mode else val
@@ -163,7 +163,7 @@ def parse_gcode(
                     k_val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                 case "F":
                     new_vel = float(command[1:])
-                    vel = min(new_vel, VEL)/ 60000   
+                    vel = min(new_vel / 60000.0, RAPID_VEL)   
                     if INFO: tqdm.write(f"[Info] {n_val}: Feed → {vel:.4f} m/s")
                 case "S":
                     tqdm.write(f"[Warning] {n_val}: No spindle. Ignoring '{command}'")

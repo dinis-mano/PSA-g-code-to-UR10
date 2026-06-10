@@ -8,12 +8,12 @@ from tool_library import TOOLS, MAGAZINE, get_tool, slot_positions
 _TC_ORIENT = SE3.Ry(np.pi/2)
 
 def _tip(robot, q, tool_length: float) -> np.ndarray:
-    # Changed from Tx to Tz to track along the true tool Z-axis
-    return (robot.fkine(q) * SE3.Tz(GRIPPER_LENGTH + tool_length)).t
+    # Changed from Tx to Tx to track along the true tool Z-axis
+    return (robot.fkine(q) * SE3.Tx(GRIPPER_LENGTH + tool_length)).t
 
 def _ik_target(wp_meters: np.ndarray, target_rot: SE3, tool_length: float) -> SE3:
-    # Changed from Tx to Tz to apply tool offset along the tool Z-axis
-    return SE3.Trans(wp_meters) * target_rot * SE3.Tz(-tool_length)
+    # Changed from Tx to Tx to apply tool offset along the tool Z-axis
+    return SE3.Trans(wp_meters) * target_rot * SE3.Tx(-tool_length)
 
 def _make_SE3(R: np.ndarray, t: np.ndarray) -> SE3:
     m = np.eye(4)
@@ -116,12 +116,16 @@ def trajectory(
 
                 # ── Dwell (G4 P...) ──────────────────────────────────────────
                 if event["type"] == "dwell":
-                    joint_trajectory.append({
-                        "q": q_prev.copy().tolist(), "motion": "dwell", 
-                        "duration": event["duration"], "dt": event["duration"],
-                        "tip": _tip(robot, q_prev, tool_length),
-                        "tool_length": tool_length,
-                    })
+                    SERVO_DT = 0.008
+                    n_hold = max(1, int(round(event["duration"] / SERVO_DT)))
+                    for _ in range(n_hold):
+                        joint_trajectory.append({
+                            "q": q_prev.copy().tolist(),
+                            "motion": "dwell",
+                            "dt": SERVO_DT,
+                            "tip": _tip(robot, q_prev, tool_length),
+                            "tool_length": tool_length,
+                        })
                     continue
 
                 # ── Home ─────────────────────────────────────────────────────
@@ -162,7 +166,7 @@ def trajectory(
                     for i in range(num_steps):
                         s          = i / max(num_steps - 1, 1)
                         T_at_tip   = T_slerp_start.interp(T_slerp_end, s)
-                        T_ik_step  = T_at_tip * SE3.Tz(-tool_length)
+                        T_ik_step  = T_at_tip * SE3.Tx(-tool_length)
                         sol        = robot.ikine_LM(T_ik_step, q0=q_prev,
                                                     tol=1e-4, ilimit=100)
                         if sol.success:
@@ -228,6 +232,17 @@ def trajectory(
                         frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, tl_from, status, "Inserting tool")
                         joint_trajectory.extend(frames)
 
+                        HOLD_S = 2.0
+                        n_hold = max(1, int(round(HOLD_S / 0.008)))
+                        for _ in range(n_hold):
+                            joint_trajectory.append({
+                                "q": q_curr.tolist(),
+                                "motion": "dwell",
+                                "dt": 0.008,
+                                "tool_length": 0.0,        # still no tool attached at this instant
+                                "tip": _tip(robot, q_curr, 0.0),
+                            })
+
                         TOOLS[current_tool_id]["in_slot"] = True
 
                         T_now = robot.fkine(q_curr)
@@ -252,6 +267,17 @@ def trajectory(
                         T_above = robot.fkine(q_curr)
                         frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, 0.0, status, "Moving to grip")
                         joint_trajectory.extend(frames)
+
+                        HOLD_S = 2.0
+                        n_hold = max(1, int(round(HOLD_S / 0.008)))
+                        for _ in range(n_hold):
+                            joint_trajectory.append({
+                                "q": q_curr.tolist(),
+                                "motion": "dwell",
+                                "dt": 0.008,
+                                "tool_length": 0.0,        # still no tool attached at this instant
+                                "tip": _tip(robot, q_curr, 0.0),
+                            })
 
                         TOOLS[new_tool_id]["in_slot"] = False
 

@@ -52,8 +52,37 @@ WRAPPER_URP_PROGRAM = "gcode_runner.urp"
 
 SERVO_DT = 0.008  # 125 Hz, suitable for classic UR10/CB-series timing
 
+import time
 
-def safe_rtde_shutdown(rtde_c, rtde_r, robot_ip):
+def retry_with_prompt(connect_fn, description="connection"):
+    """
+    Runs `connect_fn()` and returns its result. On ANY exception, waits
+
+    Returns whatever connect_fn returns on success.
+    Raises KeyboardInterrupt if the user chooses to abort.
+    """
+    while True:
+        try:
+            print(f"Connecting to {description}...")
+            return connect_fn()
+        except KeyboardInterrupt:
+            print("\n[Info] Aborted by user (Ctrl+C).")
+            raise
+        except Exception as exc:
+            print(f"[Error] {description} failed: {exc}")
+
+            while True:
+                choice = input(
+                    f"Retry {description}? [y/n]: "
+                ).strip().lower()
+                if choice in ("y", ""):
+                    break  # retry the outer loop
+                elif choice == "n":
+                    sys.exit()
+                else:
+                    print("Please type 'y' or 'n'")
+
+def safe_rtde_shutdown(rtde_c, rtde_r):
     print("\nStopping Program")
     if rtde_c is not None:
         try:
@@ -77,78 +106,73 @@ def safe_rtde_shutdown(rtde_c, rtde_r, robot_ip):
     print("RTDE interface disconnected.")
 
 
-def resample_to_realtime(sparse_traj, dt=0.008, MAX_JOINT_VEL=0.1):
+def resample_to_realtime(sparse_traj, dt=0.008, MAX_JOINT_VEL=1):
     """
-    Expands a sparse trajectory into a dense array of exact dt (0.008s) steps.
-    Dynamically caps joint velocities by stretching the timeline if a rapid
-    movement attempts to exceed MAX_JOINT_VEL (rad/s).
+    Expands a sparse trajectory into a dense array of exact dt steps.
+
+    Each sparse frame carries its own "dt" representing how long that segment
+    should take. We accumulate those to build a real timeline, then sample it
+    at fixed `dt` intervals. This preserves the speed differences encoded by
+    the upstream trajectory generator (rapid vs linear vs tool_change).
+
+    MAX_JOINT_VEL acts only as a SAFETY ceiling (rad/s). It must be high enough
+    that legitimate rapids are not clipped. The UR10e joint limit is ~pi rad/s
+    for the wrist joints, so 3.14 is a safe, non-intrusive default. Lower it
+    only if you actually want to slow the robot down globally.
     """
     if not sparse_traj:
         return []
 
-    dense_path = []
+    # 1. Build the original timeline using each frame's own dt.
+    sparse_times = np.empty(len(sparse_traj), dtype=float)
+    t_acc = 0.0
+    for i, frame in enumerate(sparse_traj):
+        t_acc += frame.get("dt", 0.02)
+        sparse_times[i] = t_acc
+    total_time = t_acc
 
-    # 1. Construção da linha temporal original
-    total_time = 0.0
-    timeline = []
-    for frame in sparse_traj:
-        total_time += frame.get("dt", 0.02)
-        timeline.append((total_time, frame))
-
-    sparse_times = [t for t, _ in timeline]
-    
-    # Extração otimizada das juntas para uma matriz NumPy (evita loops redundantes)
-    sparse_q_matrix = np.array([f["q"] for _, f in timeline], dtype=float)
+    sparse_q_matrix = np.asarray([f["q"] for f in sparse_traj], dtype=float)
     num_joints = sparse_q_matrix.shape[1]
 
-    # Pré-calcula os passos de tempo exatos para que o tqdm saiba o tamanho total
-    # O acréscimo de dt/2 serve para garantir que o limite superior é incluído sem erros de precisão float
-    t_steps = np.arange(0.0, total_time + (dt / 2.0), dt)
-    raw_dense_q = []
+    # 2. Vectorized resampling at fixed dt — preserves per-segment speed.
+    t_steps = np.arange(0.0, total_time + dt * 0.5, dt)
+    # np.interp is already vectorized over its first arg; one call per joint.
+    raw_dense_q = np.empty((len(t_steps), num_joints), dtype=float)
+    for j in range(num_joints):
+        raw_dense_q[:, j] = np.interp(t_steps, sparse_times, sparse_q_matrix[:, j])
 
-    # --- BARRA DE PROGRESSO 1: Interpolação Temporal ---
-    for t_current in tqdm(t_steps, desc="1/2 - A interpolar para 125Hz", smoothing=0.1, leave=False):
-        q_interp = np.zeros(num_joints, dtype=float)
-        for j in range(num_joints):
-            # Interpolação direta usando a coluna da matriz correspondente à junta
-            q_interp[j] = np.interp(t_current, sparse_times, sparse_q_matrix[:, j])
-        raw_dense_q.append(q_interp)
+    # 3. Carry the per-frame "motion" tag forward so the viewer / script
+    #    writer can still tell rapid vs linear vs tool_change vs dwell apart.
+    #    We use np.searchsorted to map each dense time back to its source frame.
+    src_idx = np.searchsorted(sparse_times, t_steps, side="left")
+    src_idx = np.clip(src_idx, 0, len(sparse_traj) - 1)
 
-    if not raw_dense_q:
-        return []
-
-    # Adiciona o frame inicial
-    dense_path.append({
+    dense_path = [{
         "q": raw_dense_q[0],
-        "motion": sparse_traj[0].get("motion", "linear"),
-    })
+        "motion": sparse_traj[int(src_idx[0])].get("motion", "linear"),
+    }]
 
-    # --- BARRA DE PROGRESSO 2: Correção e Limitação de Velocidades ---
-    for idx in tqdm(range(1, len(raw_dense_q)), desc="2/2 - A corrigir velocidades", smoothing=0.1, leave=True):
+    # 4. Safety velocity cap. Only kicks in for truly unsafe steps.
+    for idx in range(1, len(raw_dense_q)):
         q_prev = dense_path[-1]["q"]
         q_next = raw_dense_q[idx]
+        motion_tag = sparse_traj[int(src_idx[idx])].get("motion", "linear")
 
-        # Calcula a velocidade angular real exigida neste passo de 8ms
         delta_q = q_next - q_prev
-        joint_vels = np.abs(delta_q) / dt
-        max_requested_vel = np.max(joint_vels)
+        max_requested_vel = np.max(np.abs(delta_q)) / dt
 
-        # Se ultrapassar o limite, aplica o Time-Stretching (estica o tempo)
         if max_requested_vel > MAX_JOINT_VEL:
-            stretch_factor = np.ceil(max_requested_vel / MAX_JOINT_VEL)
-            num_extra_steps = int(stretch_factor)
-
-            for step in range(1, num_extra_steps + 1):
-                fraction = step / num_extra_steps
-                q_sub = q_prev + (delta_q * fraction)
+            stretch_factor = int(np.ceil(max_requested_vel / MAX_JOINT_VEL))
+            for step in range(1, stretch_factor + 1):
+                fraction = step / stretch_factor
                 dense_path.append({
-                    "q": q_sub,
-                    "motion": "rapid_limited",
+                    "q": q_prev + delta_q * fraction,
+                    "motion": motion_tag + "_limited",
                 })
         else:
             dense_path.append({
                 "q": q_next,
-                "motion": "normal",
+                "motion": motion_tag,
             })
 
     return dense_path
@@ -234,7 +258,7 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     return script_path
 
 
-def rtde_streaming_mode(joint_trajectory):
+def rtde_streaming_mode(dense_path):
     """
     Original RTDE streaming execution mode kept as fallback. This preserves the
     current VS Code behaviour if you still need it for testing.
@@ -244,22 +268,18 @@ def rtde_streaming_mode(joint_trajectory):
     rtde_c = None
     rtde_r = None
 
+    def connect():
+        c = rtde_control.RTDEControlInterface(ROBOT_IP)
+        r = rtde_receive.RTDEReceiveInterface(ROBOT_IP)
+        return c, r
+
     try:
-        rtde_c = rtde_control.RTDEControlInterface(ROBOT_IP)
-        rtde_r = rtde_receive.RTDEReceiveInterface(ROBOT_IP)
+        rtde_c, rtde_r = retry_with_prompt(
+            connect,
+            description=f"RTDE @ {ROBOT_IP}"
+        )
 
         print("Connection successful")
-        input("Start Program? ")
-
-        if isinstance(joint_trajectory, tuple):
-            traj_list = joint_trajectory[0]
-        else:
-            traj_list = joint_trajectory
-
-        if not traj_list or len(traj_list) == 0:
-            raise ValueError("joint_trajectory is empty!")
-
-        dense_path = resample_to_realtime(traj_list, dt=SERVO_DT)
 
         print("\n--> Moving safely to the starting position of the trajectory...")
         first_q = np.array(dense_path[0]["q"])
@@ -267,7 +287,7 @@ def rtde_streaming_mode(joint_trajectory):
 
         rtde_c.moveJ(first_q_list, speed=0.1, acceleration=0.1)
 
-        input("\nRobot is in position. Clear the workspace and press Enter to execute the path... ")
+        input("\nRobot is in position. Press Enter to execute the path... ")
         print(f"Streaming {len(dense_path)} frames via servoJ at 125 Hz...")
 
         for idx, frame in enumerate(dense_path):
@@ -286,7 +306,7 @@ def rtde_streaming_mode(joint_trajectory):
         print(f"\n[An error occurred during real robot execution]: {e}")
 
     finally:
-        safe_rtde_shutdown(rtde_c, rtde_r, ROBOT_IP)
+        safe_rtde_shutdown(rtde_c, rtde_r)
 
 
 if __name__ == "__main__":
@@ -314,6 +334,22 @@ if __name__ == "__main__":
         offset=offset,
     )
 
+    if isinstance(joint_trajectory, tuple):
+        traj_list = joint_trajectory[0]
+    else:
+        traj_list = joint_trajectory
+
+    if not traj_list or len(traj_list) == 0:
+        raise ValueError("joint_trajectory is empty!")
+
+    dense_path = resample_to_realtime(traj_list, dt=SERVO_DT)
+    print(f"Total frames: {len(dense_path)}")
+    print(f"Total time:   {len(dense_path) * SERVO_DT:.2f} s")
+
+    # Count by motion type
+    from collections import Counter
+    print(Counter(f["motion"] for f in dense_path))
+
     errors = result.get("errors", 0)
     if errors == 0:
         print("\nProgram finished successfully.")
@@ -330,14 +366,6 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"\n[Info] Visualization window was closed or connection lost: {e}")
 
-    if isinstance(joint_trajectory, tuple):
-        traj_list = joint_trajectory[0]
-    else:
-        traj_list = joint_trajectory
-
-    if not traj_list or len(traj_list) == 0:
-        raise ValueError("joint_trajectory is empty!")
-
     print("\nModo de execução:")
     print("  [1] Exportar .script, enviar para o robô e iniciar wrapper .urp")
     print("  [2] Streaming RTDE via servoJ")
@@ -345,10 +373,9 @@ if __name__ == "__main__":
     mode = input("Seleciona [1/2/n]: ").strip().lower()
 
     if mode == "1":
-        dense_path = resample_to_realtime(traj_list, dt=SERVO_DT)
         upload_and_start_robot_program(dense_path)
     elif mode == "2":
-        rtde_streaming_mode(joint_trajectory)
+        rtde_streaming_mode(dense_path)
     else:
         print("A sair sem executar no robô.")
 
