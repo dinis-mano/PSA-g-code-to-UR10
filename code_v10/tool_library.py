@@ -70,17 +70,17 @@ TOOLS: dict[int, dict] = {
         "in_slot": False,
     },
     1: {
-        "name":    "Caneta 1",
-        "length":  0.11159-0.0004,
+        "name":    "Caneta Preta",
+        "length":  0.11159-0.0004+0.00266-0.0005,
         "radius":  0.003,
-        "pos":     [-0.54842-0.002, -0.58100+0.012, MAGAZINE["slot_z"]],
+        "pos":     [-0.54842-0.002, -0.58100+0.012-0.0005, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     2: {
-        "name":    "Caneta 2",
+        "name":    "Caneta Verde",
         "length":  0.11159-0.0004+0.00266,
         "radius":  0.004,
-        "pos":     [-0.61054-0.002, -0.58130+0.012, MAGAZINE["slot_z"]],
+        "pos":     [-0.61054-0.002, -0.58130+0.012-0.0005, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
 }
