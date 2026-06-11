@@ -32,7 +32,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 MAGAZINE = {
     # Z height of the seated tool-tip inside the slot (metres, robot base frame)
-    "slot_z": 0.22393-0.030,
+    "slot_z": 0.22393-0.033,
     # How far above the slot to hover before/after insert (metres)
     "approach_clearance": 0.08,
     # Safe transit Z — robot moves at this height between slots and workpiece

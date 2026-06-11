@@ -54,7 +54,15 @@ WRAPPER_URP_PROGRAM = "gcode_runner.urp"
 
 SERVO_DT = 0.008  # 125 Hz, suitable for classic UR10/CB-series timing
 
-import time
+_LOOKAHEAD = {
+    "linear":       0.06,   # minimum — preserves sharp corners
+    "dwell":        0.06,   # stationary hold, keep it tight
+    "rapid":        0.06,   # reposition, smoothness > accuracy
+    "tool_change":  0.06,
+}
+_LOOKAHEAD_DEFAULT = 0.06   # anything not in the table gets tight tracking
+_SERVO_GAIN        = 300
+
 
 def retry_with_prompt(connect_fn, description="connection"):
     """
@@ -338,15 +346,33 @@ def rtde_streaming_mode(dense_path):
         input("\nRobot is in position. Press Enter to execute the path... ")
         print(f"Streaming {len(dense_path)} frames via servoJ at 125 Hz...")
 
+        was_dwelling = False
+
         with tqdm(dense_path, desc="Streaming", unit="frame", dynamic_ncols=True) as pbar:
             for frame in pbar:
                 # ── Fire gripper IO command before the servoJ tick ───────────
                 if "gripper" in frame:
                     _set_gripper(rtde_io_c, frame["gripper"])
 
-                t_start = rtde_c.initPeriod()
-                rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, 0.1, 300)
-                rtde_c.waitPeriod(t_start)
+                # Check if this frame is a dwell command
+                if frame["motion"] == "dwell":
+                    if not was_dwelling:
+                        # Cleanly decelerate the joints to a complete rest
+                        rtde_c.servoStop()
+                        was_dwelling = True
+                    
+                    # Maintain the 125Hz timing loop without spamming servoJ
+                    t_start = rtde_c.initPeriod()
+                    rtde_c.waitPeriod(t_start)
+                    
+                else:
+                    # Reset the flag when we resume normal motion
+                    was_dwelling = False
+                    
+                    lookahead = _LOOKAHEAD.get(frame["motion"], _LOOKAHEAD_DEFAULT)
+                    t_start = rtde_c.initPeriod()
+                    rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, lookahead, _SERVO_GAIN)
+                    rtde_c.waitPeriod(t_start)
 
         rtde_c.servoStop()
         print("Trajectory complete.")
