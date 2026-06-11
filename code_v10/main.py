@@ -10,6 +10,7 @@ from tqdm import tqdm
 # Robot Control (old RTDE streaming mode kept as fallback)
 import rtde_control
 import rtde_receive
+import rtde_io
 
 import sys
 from pathlib import Path
@@ -40,6 +41,7 @@ UPLOAD_METHOD = "sftp"
 # Default SFTP credentials often used on UR controllers. If this is not valid
 # on your robot, the program will ask you for the password at runtime.
 SFTP_USERNAME = "root"
+SFTP_PASSWORD = "easybot"
 
 # The generated script is uploaded here. The PolyScope wrapper .urp must have
 # a Script node in "File" mode pointing to this exact file.
@@ -152,11 +154,20 @@ def resample_to_realtime(sparse_traj, dt=0.008, MAX_JOINT_VEL=1):
         "motion": sparse_traj[int(src_idx[0])].get("motion", "linear"),
     }]
 
+    # Track which sparse-frame gripper commands have already been emitted so
+    # they fire exactly once even if several dense frames map to the same source.
+    emitted_gripper: set = set()
+    src0 = int(src_idx[0])
+    if "gripper" in sparse_traj[src0] and src0 not in emitted_gripper:
+        dense_path[0]["gripper"] = sparse_traj[src0]["gripper"]
+        emitted_gripper.add(src0)
+
     # 4. Safety velocity cap. Only kicks in for truly unsafe steps.
     for idx in range(1, len(raw_dense_q)):
         q_prev = dense_path[-1]["q"]
         q_next = raw_dense_q[idx]
-        motion_tag = sparse_traj[int(src_idx[idx])].get("motion", "linear")
+        src = int(src_idx[idx])
+        motion_tag = sparse_traj[src].get("motion", "linear")
 
         delta_q = q_next - q_prev
         max_requested_vel = np.max(np.abs(delta_q)) / dt
@@ -165,15 +176,21 @@ def resample_to_realtime(sparse_traj, dt=0.008, MAX_JOINT_VEL=1):
             stretch_factor = int(np.ceil(max_requested_vel / MAX_JOINT_VEL))
             for step in range(1, stretch_factor + 1):
                 fraction = step / stretch_factor
-                dense_path.append({
+                new_frame = {
                     "q": q_prev + delta_q * fraction,
                     "motion": motion_tag + "_limited",
-                })
+                }
+                dense_path.append(new_frame)
         else:
-            dense_path.append({
+            new_frame = {
                 "q": q_next,
                 "motion": motion_tag,
-            })
+            }
+            # Propagate gripper command exactly once per source frame that carries one.
+            if "gripper" in sparse_traj[src] and src not in emitted_gripper:
+                new_frame["gripper"] = sparse_traj[src]["gripper"]
+                emitted_gripper.add(src)
+            dense_path.append(new_frame)
 
     return dense_path
 
@@ -186,6 +203,10 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     Required one-time pendant setup:
         Create /programs/gcode_runner.urp with a Script node in File mode
         pointing to /programs/generated_gcode_program.script.
+
+    Gripper IO commands (DO0 = close, DO1 = open) are written into the script
+    by write_servoj_script, which reads the "gripper" key already present on
+    the relevant frames of dense_path.
     """
     if not dense_path:
         raise ValueError("dense_path is empty. Cannot export/upload program.")
@@ -219,13 +240,12 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     print(f"\n[3/4] A carregar {REMOTE_SCRIPT_FILENAME} para o robô ({UPLOAD_METHOD.upper()})...")
 
     if UPLOAD_METHOD.lower() == "sftp":
-        password = getpass(f"Password SFTP do robô para o utilizador '{SFTP_USERNAME}': ")
         msg = upload_file_sftp(
             script_path,
             ROBOT_IP,
             REMOTE_SCRIPT_PATH,
             username=SFTP_USERNAME,
-            password=password,
+            password=SFTP_PASSWORD,
         )
     elif UPLOAD_METHOD.lower() == "ftp":
         # Adjust these if your robot requires credentials for FTP.
@@ -258,6 +278,28 @@ def upload_and_start_robot_program(dense_path, local_output_dir="generated_progr
     return script_path
 
 
+def _set_gripper(io, state: str) -> None:
+    """
+    Drive the two-output gripper via UR standard digital outputs.
+
+    Wiring convention
+    -----------------
+    DO 0 → CLOSE signal  (True = close)
+    DO 1 → OPEN  signal  (True = open)
+
+    One output is always active; the pair is never both False.
+    state must be "open" or "close".
+    """
+    if state == "open":
+        io.setStandardDigitalOut(0, False)   # close signal OFF
+        io.setStandardDigitalOut(1, True)    # open  signal ON"
+    elif state == "close":
+        io.setStandardDigitalOut(1, False)   # open  signal OFF  (cut first)
+        io.setStandardDigitalOut(0, True)    # close signal ON
+    else:
+        raise ValueError(f"Unknown gripper state: {state!r}. Use 'open' or 'close'.")
+
+
 def rtde_streaming_mode(dense_path):
     """
     Original RTDE streaming execution mode kept as fallback. This preserves the
@@ -267,19 +309,25 @@ def rtde_streaming_mode(dense_path):
 
     rtde_c = None
     rtde_r = None
+    rtde_io_c = None
 
     def connect():
         c = rtde_control.RTDEControlInterface(ROBOT_IP)
         r = rtde_receive.RTDEReceiveInterface(ROBOT_IP)
-        return c, r
+        io= rtde_io.RTDEIOInterface(ROBOT_IP)
+        return c, r, io
 
     try:
-        rtde_c, rtde_r = retry_with_prompt(
+        rtde_c, rtde_r, rtde_io_c= retry_with_prompt(
             connect,
             description=f"RTDE @ {ROBOT_IP}"
         )
 
         print("Connection successful")
+
+        # ── Gripper initialisation: always start with gripper OPEN ──────────
+        print("[Gripper] Initialising → OPEN")
+        _set_gripper(rtde_io_c, "open")
 
         print("\n--> Moving safely to the starting position of the trajectory...")
         first_q = np.array(dense_path[0]["q"])
@@ -290,14 +338,15 @@ def rtde_streaming_mode(dense_path):
         input("\nRobot is in position. Press Enter to execute the path... ")
         print(f"Streaming {len(dense_path)} frames via servoJ at 125 Hz...")
 
-        for idx, frame in enumerate(dense_path):
-            t_start = rtde_c.initPeriod()
-            rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, 0.1, 300)
-            rtde_c.waitPeriod(t_start)
+        with tqdm(dense_path, desc="Streaming", unit="frame", dynamic_ncols=True) as pbar:
+            for frame in pbar:
+                # ── Fire gripper IO command before the servoJ tick ───────────
+                if "gripper" in frame:
+                    _set_gripper(rtde_io_c, frame["gripper"])
 
-            if idx % 1000 == 0:
-                pct = 100 * idx // len(dense_path)
-                print(f"  Progress: {idx}/{len(dense_path)} ({pct}%)")
+                t_start = rtde_c.initPeriod()
+                rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, 0.1, 300)
+                rtde_c.waitPeriod(t_start)
 
         rtde_c.servoStop()
         print("Trajectory complete.")

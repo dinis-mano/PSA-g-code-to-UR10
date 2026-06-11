@@ -42,6 +42,30 @@ def _format_q(q: Sequence[float], ndigits: int = 6) -> str:
     return "[" + ", ".join(_format_float(v, ndigits) for v in arr) + "]"
 
 
+def _gripper_urscript_lines(state: str, indent: str = "  ") -> list[str]:
+    """
+    Return URScript lines for a gripper state transition.
+
+    Raise-before-cut order ensures one digital output is always active
+    during the switch — never both off simultaneously.
+
+    Wiring:
+        DO 0 → CLOSE  (True = close gripper)
+        DO 1 → OPEN   (True = open  gripper)
+    """
+    if state == "open":
+        return [
+            f"{indent}set_standard_digital_out(1, True)   # open ON\n",
+            f"{indent}set_standard_digital_out(0, False)  # close OFF\n",
+        ]
+    if state == "close":
+        return [
+            f"{indent}set_standard_digital_out(0, True)   # close ON\n",
+            f"{indent}set_standard_digital_out(1, False)  # open OFF\n",
+        ]
+    raise ValueError(f"Unknown gripper state: {state!r}. Use 'open' or 'close'.")
+
+
 def write_servoj_script(
     dense_path: list[dict],
     output_path: str | Path,
@@ -78,9 +102,17 @@ def write_servoj_script(
             f"v={_format_float(movej_speed)})\n"
         )
         f.write("  sleep(0.20)\n")
+        f.write("  # Gripper initialisation — always start open (DO0=False, DO1=True)\n")
+        f.write("  set_standard_digital_out(1, True)   # open ON\n")
+        f.write("  set_standard_digital_out(0, False)  # close OFF\n")
         f.write("  # 125 Hz joint servo trajectory generated on the PC\n")
 
         for i, frame in enumerate(dense_path):
+            gripper = frame.get("gripper")
+            if gripper in ("open", "close"):
+                for line in _gripper_urscript_lines(gripper):
+                    f.write(line)
+
             q = np.asarray(frame["q"], dtype=float).reshape(6)
             f.write(
                 f"  servoj({_format_q(q)}, "

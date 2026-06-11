@@ -151,7 +151,7 @@ def parse_gcode(
                     current_position[0] = current_position[0] - val if incremental_mode else -val  #Simetrico em X por causa da orientação do UR10
                 case "Y":
                     val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
-                    current_position[1] = current_position[1] + val if incremental_mode else val
+                    current_position[1] = current_position[1] - val if incremental_mode else -val  #Simetrico em Y por causa da orientação do UR10
                 case "Z":
                     val = float(command[1:]) * (INCH_TO_MM if imperic_values else 1.0)
                     current_position[2] = current_position[2] + val if incremental_mode else val

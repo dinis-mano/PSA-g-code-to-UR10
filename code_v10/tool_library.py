@@ -32,7 +32,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 MAGAZINE = {
     # Z height of the seated tool-tip inside the slot (metres, robot base frame)
-    "slot_z": 0.221-0.035,
+    "slot_z": 0.22393-0.030,
     # How far above the slot to hover before/after insert (metres)
     "approach_clearance": 0.08,
     # Safe transit Z — robot moves at this height between slots and workpiece
@@ -71,16 +71,16 @@ TOOLS: dict[int, dict] = {
     },
     1: {
         "name":    "Caneta 1",
-        "length":  0.11238+0.03888,
+        "length":  0.11159-0.0004,
         "radius":  0.003,
-        "pos":     [-0.54960-0.002, -0.58012+0.012, MAGAZINE["slot_z"]+0.2],
+        "pos":     [-0.54842-0.002, -0.58100+0.012, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
     2: {
         "name":    "Caneta 2",
-        "length":  0.11159,
+        "length":  0.11159-0.0004+0.00266,
         "radius":  0.004,
-        "pos":     [-0.61066-0.002, -0.58156+0.012, MAGAZINE["slot_z"]],
+        "pos":     [-0.61054-0.002, -0.58130+0.012, MAGAZINE["slot_z"]],
         "in_slot": True,
     },
 }

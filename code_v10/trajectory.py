@@ -232,16 +232,20 @@ def trajectory(
                         frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, tl_from, status, "Inserting tool")
                         joint_trajectory.extend(frames)
 
-                        HOLD_S = 2.0
+                        HOLD_S = 3.0
                         n_hold = max(1, int(round(HOLD_S / 0.008)))
-                        for _ in range(n_hold):
-                            joint_trajectory.append({
+                        mid_hold = n_hold // 2  # ≈125 frames = 1 s; gripper opens here
+                        for i in range(n_hold):
+                            frame = {
                                 "q": q_curr.tolist(),
                                 "motion": "dwell",
                                 "dt": 0.008,
-                                "tool_length": 0.0,        # still no tool attached at this instant
+                                "tool_length": 0.0,        # tool released at this point
                                 "tip": _tip(robot, q_curr, 0.0),
-                            })
+                            }
+                            if i == 0:
+                                frame["gripper"] = "open"  # release tool after 1 s
+                            joint_trajectory.append(frame)
 
                         TOOLS[current_tool_id]["in_slot"] = True
 
@@ -268,16 +272,20 @@ def trajectory(
                         frames, q_curr = _cartesian_move(robot, q_curr, T_above, T_slot, insert_vel, tc_dt, 0.0, status, "Moving to grip")
                         joint_trajectory.extend(frames)
 
-                        HOLD_S = 2.0
+                        HOLD_S = 3.0
                         n_hold = max(1, int(round(HOLD_S / 0.008)))
-                        for _ in range(n_hold):
-                            joint_trajectory.append({
+                        mid_hold = n_hold // 2  # ≈125 frames = 1 s; gripper closes here
+                        for i in range(n_hold):
+                            frame = {
                                 "q": q_curr.tolist(),
                                 "motion": "dwell",
                                 "dt": 0.008,
-                                "tool_length": 0.0,        # still no tool attached at this instant
+                                "tool_length": 0.0,        # tool not yet registered until retract
                                 "tip": _tip(robot, q_curr, 0.0),
-                            })
+                            }
+                            if i == 0:
+                                frame["gripper"] = "close"  # grip tool after 1 s
+                            joint_trajectory.append(frame)
 
                         TOOLS[new_tool_id]["in_slot"] = False
 
