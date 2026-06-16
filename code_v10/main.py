@@ -54,14 +54,8 @@ WRAPPER_URP_PROGRAM = "gcode_runner.urp"
 
 SERVO_DT = 0.008  # 125 Hz, suitable for classic UR10/CB-series timing
 
-_LOOKAHEAD = {
-    "linear":       0.06,   # minimum — preserves sharp corners
-    "dwell":        0.06,   # stationary hold, keep it tight
-    "rapid":        0.06,   # reposition, smoothness > accuracy
-    "tool_change":  0.06,
-}
-_LOOKAHEAD_DEFAULT = 0.06   # anything not in the table gets tight tracking
-_SERVO_GAIN        = 300
+_LOOKAHEAD = 0.06   # tight tracking (high accuracy, low smoothness (0.03 - 0.20)
+_SERVO_GAIN = 300
 
 
 def retry_with_prompt(connect_fn, description="connection"):
@@ -369,9 +363,8 @@ def rtde_streaming_mode(dense_path):
                     # Reset the flag when we resume normal motion
                     was_dwelling = False
                     
-                    lookahead = _LOOKAHEAD.get(frame["motion"], _LOOKAHEAD_DEFAULT)
                     t_start = rtde_c.initPeriod()
-                    rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, lookahead, _SERVO_GAIN)
+                    rtde_c.servoJ(frame["q"], 0.0, 0.0, SERVO_DT, _LOOKAHEAD, _SERVO_GAIN)
                     rtde_c.waitPeriod(t_start)
 
         rtde_c.servoStop()
