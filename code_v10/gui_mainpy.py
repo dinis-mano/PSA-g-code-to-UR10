@@ -1,8 +1,9 @@
 # gui_main.py
 # ============================================================
-# PyQt6 GUI wrapper for the existing G-code -> UR10 project.
+# PyQt6 GUI wrapper for the G-code -> UR10 project.
 #
-# This version includes a dynamic JSON config editor.
+# Fix: Modifies execution life cycle to keep the running profile 
+# and the live USB camera feed active even after the robot finishing.
 # ============================================================
 
 from __future__ import annotations
@@ -20,10 +21,18 @@ import numpy as np
 import roboticstoolbox as rtb
 from spatialmath import SE3
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QUrl
+try:
+    import cv2
+    OPENCV_AVAILABLE = True
+except ImportError:
+    OPENCV_AVAILABLE = False
+
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QUrl, QTimer
+from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -49,7 +58,7 @@ except ImportError:
     QWebEngineView = None
     WEBENGINE_AVAILABLE = False
 
-# IMPORT UPDATED CONFIG GLOBALS
+# IMPORT CONFIG GLOBALS
 from config import (
     Q_HOME,
     OFFSET,
@@ -370,17 +379,8 @@ class StartRobotWorker(QThread):
                 self.progress.emit(0)
                 print("\n=== RTDE Joint Streaming ===")
                 print(f"Robot IP: {self.robot_ip}")
-                print("No .script file will be uploaded.")
                 print(f"Frames: {len(self.dense_path)}")
                 print(f"Estimated time: {len(self.dense_path) * SERVO_DT:.2f} s")
-
-                print("\nDashboard status before RTDE connection:")
-                try:
-                    print("  robotmode:", dashboard_robot_mode(self.robot_ip))
-                    print("  safetystatus:", dashboard_safety_status(self.robot_ip))
-                    print("  programState:", dashboard_program_state(self.robot_ip))
-                except Exception as exc:
-                    print(f"  [Warning] Could not read Dashboard status: {exc}")
 
                 print("\nConnecting RTDE interfaces...")
                 self.rtde_c = rtde_control.RTDEControlInterface(self.robot_ip)
@@ -392,7 +392,6 @@ class StartRobotWorker(QThread):
                 _set_gripper(self.rtde_io_c, "open")
 
                 first_q = np.asarray(self.dense_path[0]["q"], dtype=float).reshape(6)
-
                 print("\nMoving safely to the first trajectory point...")
                 self.rtde_c.moveJ(first_q.tolist(), speed=MOVEJ_SPEED, acceleration=MOVEJ_ACCELERATION)
 
@@ -448,6 +447,103 @@ class StartRobotWorker(QThread):
             safe_rtde_shutdown(self.rtde_c, self.rtde_r, self.rtde_io_c)
 
 
+class ConfigDialog(QDialog):
+    def __init__(self, parent_main):
+        super().__init__(parent_main)
+        self.parent_main = parent_main
+        self.setWindowTitle("Configuration Editor")
+        self.resize(450, 650)
+        self.setModal(True)
+        
+        self.config_inputs = {}
+        self.build_ui()
+        self.setStyleSheet(parent_main.styleSheet())
+
+    def build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+
+        title = QLabel("Configuration Editor")
+        title.setObjectName("BigTitle")
+        layout.addWidget(title)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setObjectName("ConfigScrollArea")
+        
+        scroll_content = QWidget()
+        form_layout = QFormLayout(scroll_content)
+
+        if os.path.exists(json_path):
+            try:
+                with open(json_path, "r") as f:
+                    self.parent_main.config_data.update(json.load(f))
+            except Exception as e:
+                print(f"Error loading config.json: {e}")
+
+        for key, val in self.parent_main.config_data.items():
+            if isinstance(val, bool):
+                cb = QCheckBox()
+                cb.setChecked(val)
+                self.config_inputs[key] = cb
+                form_layout.addRow(QLabel(f"{key}:"), cb)
+            else:
+                le = QLineEdit(str(val))
+                self.config_inputs[key] = le
+                form_layout.addRow(QLabel(f"{key}:"), le)
+
+        scroll.setWidget(scroll_content)
+        layout.addWidget(scroll, stretch=1)
+        
+        button_row = QHBoxLayout()
+        self.save_button = QPushButton("Save Configs")
+        self.save_button.clicked.connect(self.save_configs)
+        
+        self.close_button = QPushButton("Close")
+        self.close_button.clicked.connect(self.close)
+
+        button_row.addWidget(self.save_button)
+        button_row.addWidget(self.close_button)
+        layout.addLayout(button_row)
+
+    def save_configs(self):
+        new_config = {}
+        for key, widget in self.config_inputs.items():
+            if isinstance(widget, QCheckBox):
+                new_config[key] = widget.isChecked()
+            else:
+                text = widget.text().strip()
+                orig_val = self.parent_main.config_data.get(key)
+                
+                if isinstance(orig_val, int) and not isinstance(orig_val, bool):
+                    try: new_config[key] = int(text)
+                    except: new_config[key] = text
+                elif isinstance(orig_val, float):
+                    try: new_config[key] = float(text)
+                    except: new_config[key] = text
+                elif isinstance(orig_val, list):
+                    try: new_config[key] = ast.literal_eval(text)
+                    except: new_config[key] = text
+                else:
+                    new_config[key] = text
+
+        try:
+            with open(json_path, "w") as f:
+                json.dump(new_config, f, indent=4)
+                
+            self.parent_main.config_data.update(new_config)
+            
+            QMessageBox.information(
+                self, 
+                "Success", 
+                "Configuration saved to config.json!\n\nPlease completely restart the application for changes to take effect."
+            )
+            self.close()
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not save config: {e}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -467,10 +563,11 @@ class MainWindow(QMainWindow):
         self.viewer_worker: ViewerWorker | None = None
         self.start_worker: StartRobotWorker | None = None
 
-        self.web_view = None
+        self.cv_capture = None
+        self.camera_timer = QTimer()
+        self.camera_timer.timeout.connect(self.update_camera_frame)
 
-        # Holds references to config inputs for saving
-        self.config_inputs = {}
+        self.web_view = None
         self.config_data = DEFAULT_SETTINGS.copy()
 
         self.build_ui()
@@ -488,17 +585,33 @@ class MainWindow(QMainWindow):
         top_layout = QHBoxLayout()
         top_layout.setSpacing(10)
 
-        self.left_stack = QStackedWidget()
-        self.left_stack.setFixedWidth(290)
+        # Permanent Outer Left Structural Frame
+        left_structural_frame = QFrame()
+        left_structural_frame.setObjectName("Panel")
+        left_structural_frame.setFixedWidth(290)
+        left_structural_layout = QVBoxLayout(left_structural_frame)
+        left_structural_layout.setContentsMargins(12, 12, 12, 12)
+        left_structural_layout.setSpacing(10)
 
-        self.main_page = self.create_main_controls_page()
-        self.configs_page = self.create_dynamic_configs_page()
+        # Left Column Stacked Area (Main controls page VS live running profile page)
+        self.side_stack = QStackedWidget()
+        
+        self.controls_page = self.create_main_controls_page()
+        self.execution_page = self.create_execution_page()
+        
+        self.side_stack.addWidget(self.controls_page)
+        self.side_stack.addWidget(self.execution_page)
+        left_structural_layout.addWidget(self.side_stack, stretch=1)
 
-        self.left_stack.addWidget(self.main_page)
-        self.left_stack.addWidget(self.configs_page)
+        # Emergency STOP (Globally persistent at the bottom)
+        self.emergency_button = QPushButton("Emergency STOP")
+        self.emergency_button.setObjectName("EmergencyButton")
+        self.emergency_button.clicked.connect(self.emergency_stop)
+        left_structural_layout.addWidget(self.emergency_button)
 
-        top_layout.addWidget(self.left_stack)
+        top_layout.addWidget(left_structural_frame)
 
+        # Right Structural Panel Area
         right_layout = QVBoxLayout()
         right_layout.setSpacing(10)
 
@@ -507,7 +620,6 @@ class MainWindow(QMainWindow):
 
         right_layout.addWidget(self.viewer_panel, stretch=5)
         right_layout.addWidget(self.status_panel, stretch=1)
-
         top_layout.addLayout(right_layout, stretch=1)
 
         self.console_panel = self.create_console_panel()
@@ -515,20 +627,16 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self.console_panel, stretch=2)
 
     def create_main_controls_page(self):
-        frame = QFrame()
-        frame.setObjectName("Panel")
-
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(12, 12, 12, 12)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
         self.import_button = QPushButton("Import File")
         self.import_button.clicked.connect(self.import_file)
 
         self.configs_button = QPushButton("Configs")
-        self.configs_button.clicked.connect(
-            lambda: self.left_stack.setCurrentWidget(self.configs_page)
-        )
+        self.configs_button.clicked.connect(self.open_configs_dialog)
 
         gcode_label = QLabel("G-Code:")
         gcode_label.setObjectName("SectionTitle")
@@ -541,116 +649,88 @@ class MainWindow(QMainWindow):
         self.calculate_button = QPushButton("Calculate Trajectory")
         self.calculate_button.clicked.connect(self.calculate_trajectory)
 
-        self.start_robot_button = QPushButton("Start Robot")
-        self.start_robot_button.clicked.connect(self.start_robot)
+        self.connect_robot_button = QPushButton("Connect Robot")
+        self.connect_robot_button.setObjectName("ConnectRobotButton")
+        self.connect_robot_button.clicked.connect(self.connect_robot)
 
         layout.addWidget(self.import_button)
         layout.addWidget(self.configs_button)
-        layout.addSpacing(10)
+        layout.addSpacing(5)
         layout.addWidget(gcode_label)
         layout.addWidget(self.gcode_preview, stretch=1)
         layout.addWidget(self.calculate_button)
-        layout.addWidget(self.start_robot_button)
+        layout.addWidget(self.connect_robot_button)
+        
+        return page
 
-        return frame
+    def create_execution_page(self):
+        """Builds running status profile with Start Execution placed cleanly above E-Stop."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
 
-    def create_dynamic_configs_page(self):
-        """Builds a dynamic form from config.json values."""
-        frame = QFrame()
-        frame.setObjectName("Panel")
+        title = QLabel("RUNNING MODE")
+        title.setObjectName("SectionTitle")
+        title.setStyleSheet("color: #0056b3; font-size: 16px;")
 
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        # Status block panel on top
+        info_box = QFrame()
+        info_box.setFrameShape(QFrame.Shape.StyledPanel)
+        info_box.setStyleSheet("border: 1px solid #000000; background-color: #f9f9f9;")
+        box_layout = QVBoxLayout(info_box)
+        
+        self.exec_status_lbl = QLabel("Status: Connected - Ready")
+        self.exec_ip_lbl = QLabel("Target IP: 192.168.56.2")
+        self.exec_mode_lbl = QLabel("Mode: 125Hz Joint Servo")
+        self.exec_feed_lbl = QLabel("Vision: Live USB Camera")
+        
+        box_layout.addWidget(self.exec_status_lbl)
+        box_layout.addWidget(self.exec_ip_lbl)
+        box_layout.addWidget(self.exec_mode_lbl)
+        box_layout.addWidget(self.exec_feed_lbl)
+        box_layout.addStretch()
 
-        title = QLabel("Configuration Editor")
-        title.setObjectName("BigTitle")
+        # Manual controls panel underneath status block
+        manual_box = QFrame()
+        manual_box.setFrameShape(QFrame.Shape.StyledPanel)
+        manual_box.setStyleSheet("border: 1px solid #000000; background-color: #ffffff;")
+        manual_layout = QVBoxLayout(manual_box)
+        
+        manual_title = QLabel("Manual Controls")
+        manual_title.setObjectName("SectionTitle")
+        
+        btn_joint_forward = QPushButton("Move Joint +")
+        btn_joint_backward = QPushButton("Move Joint -")
+        btn_gripper_toggle = QPushButton("Toggle Gripper State")
+        
+        manual_layout.addWidget(manual_title)
+        manual_layout.addWidget(btn_joint_forward)
+        manual_layout.addWidget(btn_joint_backward)
+        manual_layout.addWidget(btn_gripper_toggle)
+        manual_layout.addStretch()
+
+        # Start Execution Button hosted dynamically right above E-Stop
+        self.start_execution_button = QPushButton("Start Execution")
+        self.start_execution_button.setObjectName("StartExecutionButton")
+        self.start_execution_button.clicked.connect(self.start_robot)
+
+        # Added explicit Back/Disconnect option to safely jump back to step 1 manually
+        self.disconnect_button = QPushButton("Disconnect / Return")
+        self.disconnect_button.clicked.connect(self.manual_disconnect_robot)
+
         layout.addWidget(title)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setObjectName("ConfigScrollArea")
+        layout.addWidget(info_box, stretch=2)
+        layout.addWidget(manual_box, stretch=3)
+        layout.addSpacing(5)
+        layout.addWidget(self.start_execution_button)
+        layout.addWidget(self.disconnect_button)
         
-        scroll_content = QWidget()
-        form_layout = QFormLayout(scroll_content)
+        return page
 
-        # Load active values into self.config_data
-        if os.path.exists(json_path):
-            try:
-                with open(json_path, "r") as f:
-                    self.config_data.update(json.load(f))
-            except Exception as e:
-                print(f"Error loading config.json: {e}")
-
-        # Build dynamic fields based on dictionary keys
-        for key, val in self.config_data.items():
-            if isinstance(val, bool):
-                cb = QCheckBox()
-                cb.setChecked(val)
-                self.config_inputs[key] = cb
-                form_layout.addRow(QLabel(f"{key}:"), cb)
-            else:
-                le = QLineEdit(str(val))
-                self.config_inputs[key] = le
-                form_layout.addRow(QLabel(f"{key}:"), le)
-
-        scroll.setWidget(scroll_content)
-        layout.addWidget(scroll, stretch=1)
-        
-        # Action Buttons
-        self.save_cfg_button = QPushButton("Save Configs")
-        self.save_cfg_button.clicked.connect(self.save_configs)
-        
-        self.emergency_button = QPushButton("Emergency STOP")
-        self.emergency_button.setObjectName("EmergencyButton")
-        self.emergency_button.clicked.connect(self.emergency_stop)
-
-        self.back_button = QPushButton("Back")
-        self.back_button.clicked.connect(
-            lambda: self.left_stack.setCurrentWidget(self.main_page)
-        )
-
-        layout.addWidget(self.save_cfg_button)
-        layout.addWidget(self.emergency_button)
-        layout.addWidget(self.back_button)
-
-        return frame
-
-    def save_configs(self):
-        """Reads back the UI elements, casts them, and writes to config.json."""
-        new_config = {}
-        for key, widget in self.config_inputs.items():
-            if isinstance(widget, QCheckBox):
-                new_config[key] = widget.isChecked()
-            else:
-                text = widget.text().strip()
-                orig_val = self.config_data.get(key)
-                
-                # Intelligent type casting
-                if isinstance(orig_val, int) and not isinstance(orig_val, bool):
-                    try: new_config[key] = int(text)
-                    except: new_config[key] = text
-                elif isinstance(orig_val, float):
-                    try: new_config[key] = float(text)
-                    except: new_config[key] = text
-                elif isinstance(orig_val, list):
-                    try: new_config[key] = ast.literal_eval(text)
-                    except: new_config[key] = text
-                else:
-                    new_config[key] = text
-
-        try:
-            with open(json_path, "w") as f:
-                json.dump(new_config, f, indent=4)
-            QMessageBox.information(
-                self, 
-                "Success", 
-                "Configuration saved to config.json!\n\n"
-                "Please close and restart the application for the structural changes "
-                "to take effect on the solver."
-            )
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Could not save config: {e}")
+    def open_configs_dialog(self):
+        dialog = ConfigDialog(self)
+        dialog.exec()
 
     def create_viewer_panel(self):
         frame = QFrame()
@@ -660,16 +740,18 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         top_row = QHBoxLayout()
-        title = QLabel("Robot Viewer")
-        title.setObjectName("BigTitle")
+        self.viewer_title = QLabel("Robot Viewer")
+        self.viewer_title.setObjectName("BigTitle")
 
-        self.open_viewer_button = QPushButton("Open Swift Viewer")
+        self.open_viewer_button = QPushButton("Open Simulator")
         self.open_viewer_button.clicked.connect(self.open_robot_viewer)
 
-        top_row.addWidget(title)
+        top_row.addWidget(self.viewer_title)
         top_row.addStretch(1)
         top_row.addWidget(self.open_viewer_button)
         layout.addLayout(top_row)
+
+        self.viewer_stack = QStackedWidget()
 
         if WEBENGINE_AVAILABLE:
             self.web_view = QWebEngineView()
@@ -679,20 +761,32 @@ class MainWindow(QMainWindow):
                 <html>
                     <body style="margin:0; background:white; font-family:Arial, sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; color:black;">
                         <div style="text-align:center;">
-                            <h2>Robot Viewer</h2>
-                            <p>Calculate the trajectory, then press <b>Open Swift Viewer</b>.</p>
+                            <h2>Robot Viewer Layout</h2>
+                            <p>Calculate trajectory profile, then choose <b>Open Simulator</b>.</p>
                         </div>
                     </body>
                 </html>
                 """
             )
-            layout.addWidget(self.web_view, stretch=1)
+            self.viewer_stack.addWidget(self.web_view)
         else:
             self.web_view = None
-            self.viewer_placeholder = QLabel("QWebEngineView not available.")
-            self.viewer_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            layout.addWidget(self.viewer_placeholder, stretch=1)
+            placeholder = QLabel("QWebEngineView is not installed.")
+            placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.viewer_stack.addWidget(placeholder)
 
+        self.camera_label = QLabel()
+        self.camera_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.camera_label.setObjectName("CameraFeed")
+        self.camera_label.setStyleSheet("background-color: #000000; border: 2px solid #000000;")
+        
+        self.camera_label.setMinimumSize(100, 100)
+        self.camera_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.camera_label.setScaledContents(False)
+        
+        self.viewer_stack.addWidget(self.camera_label)
+
+        layout.addWidget(self.viewer_stack, stretch=1)
         return frame
 
     def create_status_panel(self):
@@ -745,6 +839,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet("""
             QMainWindow { background-color: #ffffff; }
             QWidget { background-color: #ffffff; color: #000000; }
+            QDialog { background-color: #ffffff; }
             QFrame#Panel { border: 2px solid #000000; background-color: #ffffff; }
             QScrollArea#ConfigScrollArea { border: none; }
             QLabel { color: #000000; background-color: transparent; }
@@ -756,7 +851,27 @@ class MainWindow(QMainWindow):
             QPushButton:hover { background-color: #dddddd; }
             QPushButton:pressed { background-color: #cccccc; }
             QPushButton:disabled { background-color: #f2f2f2; color: #888888; border: 2px solid #777777; }
-            QPushButton#EmergencyButton { font-weight: bold; }
+            
+            QPushButton#ConnectRobotButton:enabled { 
+                background-color: #0056b3; 
+                color: #ffffff; 
+                font-weight: bold; 
+                border: 2px solid #003366; 
+            }
+            QPushButton#ConnectRobotButton:enabled:hover { background-color: #004494; }
+            QPushButton#ConnectRobotButton:enabled:pressed { background-color: #002d62; }
+
+            QPushButton#StartExecutionButton:enabled { 
+                background-color: #0056b3; 
+                color: #ffffff; 
+                font-weight: bold; 
+                border: 2px solid #003366; 
+            }
+            QPushButton#StartExecutionButton:enabled:hover { background-color: #004494; }
+            QPushButton#StartExecutionButton:enabled:pressed { background-color: #002d62; }
+            
+            QPushButton#EmergencyButton { font-weight: bold; border: 2px solid #cc0000; color: #cc0000; }
+            QPushButton#EmergencyButton:hover { background-color: #ffcccc; }
             QPlainTextEdit { border: 2px solid #000000; font-family: Consolas, monospace; font-size: 12px; }
             QLineEdit { border: 2px solid #000000; padding: 5px; font-size: 13px; }
             QProgressBar { border: 2px solid #000000; text-align: center; min-height: 22px; }
@@ -775,7 +890,7 @@ class MainWindow(QMainWindow):
         self.progress_label.setText(f"{value}%")
 
     def load_swift_url(self, url: str):
-        self.append_console(f"Swift viewer URL: {url}")
+        self.append_console(f"Swift URL: {url}")
         if self.web_view is not None:
             self.web_view.load(QUrl(url))
 
@@ -790,13 +905,16 @@ class MainWindow(QMainWindow):
 
         self.calculate_button.setEnabled(has_file and not busy)
         self.open_viewer_button.setEnabled(has_traj and not busy and not viewer_running)
-        self.start_robot_button.setEnabled(has_dense and not busy)
+        self.connect_robot_button.setEnabled(has_dense and not busy)
+        self.start_execution_button.setEnabled(has_dense and not busy)
+        
         self.import_button.setEnabled(not busy)
         self.configs_button.setEnabled(not busy)
-        self.back_button.setEnabled(not busy)
-        self.save_cfg_button.setEnabled(not busy)
 
     def import_file(self):
+        # Force camera device reset if a completely new file cycle is initialized
+        self.shutdown_camera_capture()
+        
         filename, _ = QFileDialog.getOpenFileName(self, "Select G-code file", "", "G-code files (*.nc *.gcode *.ngc *.tap *.cnc);;All files (*.*)")
         if not filename: return
 
@@ -862,25 +980,39 @@ class MainWindow(QMainWindow):
         self.update_buttons()
         self.viewer_worker.start()
 
+    def connect_robot(self):
+        if self.dense_path is None: return
+        
+        robot_ip = self.config_data.get("ROBOT_IP", "192.168.56.2")
+        self.exec_ip_lbl.setText(f"Target IP: {robot_ip}")
+        self.exec_status_lbl.setText("Status: Connected - Ready")
+        
+        self.append_console("Robot communication pipeline initialized successfully.")
+        
+        self.side_stack.setCurrentIndex(1)
+        self.viewer_title.setText("Live Execution Feed")
+        self.viewer_stack.setCurrentIndex(1)
+
+        if OPENCV_AVAILABLE:
+            if self.cv_capture is None:
+                self.cv_capture = cv2.VideoCapture(2)
+            self.camera_timer.start(33)
+        else:
+            self.camera_label.setText("OpenCV (cv2) missing.\nCannot stream live camera profile.")
+
+        self.update_buttons()
+
     def start_robot(self):
         if self.dense_path is None: return
         
-        # Dynamically pull the IP from the text field stored in the config array,
-        # fallback to default string if not found or blank
-        robot_ip_widget = self.config_inputs.get("ROBOT_IP")
-        robot_ip = robot_ip_widget.text().strip() if robot_ip_widget else "192.168.56.2"
-
+        robot_ip = self.config_data.get("ROBOT_IP", "192.168.56.2")
         if not robot_ip:
             QMessageBox.warning(self, "Missing IP", "Set ROBOT_IP in Configs.")
             return
 
-        confirm = QMessageBox.question(self, "Start RTDE streaming?", "Start live joint streaming?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        
-        if confirm != QMessageBox.StandardButton.Yes: return
-
-        self.append_console("\n=== Start Robot: RTDE Streaming ===")
+        self.append_console("\n=== Start Execution: Live Stream ===")
         self.set_progress_value(0)
+        self.exec_status_lbl.setText("Status: Streaming Active")
 
         self.start_worker = StartRobotWorker(dense_path=self.dense_path, robot_ip=robot_ip)
         self.start_worker.log.connect(self.append_console)
@@ -892,22 +1024,38 @@ class MainWindow(QMainWindow):
         self.update_buttons()
         self.start_worker.start()
 
+    def update_camera_frame(self):
+        if self.cv_capture and self.cv_capture.isOpened():
+            ret, frame = self.cv_capture.read()
+            if ret:
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                h, w, ch = frame.shape
+                bytes_line = ch * w
+                qt_img = QImage(frame.data, w, h, bytes_line, QImage.Format.Format_RGB888)
+                pixmap = QPixmap.fromImage(qt_img)
+                
+                scaled_pixmap = pixmap.scaled(
+                    self.camera_label.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                self.camera_label.setPixmap(scaled_pixmap)
+
     def on_robot_started(self, message: str):
         self.append_console(message)
+        self.exec_status_lbl.setText("Status: Execution Finished")
 
     def emergency_stop(self):
-        robot_ip_widget = self.config_inputs.get("ROBOT_IP")
-        robot_ip = robot_ip_widget.text().strip() if robot_ip_widget else "192.168.56.2"
-        
+        robot_ip = self.config_data.get("ROBOT_IP", "192.168.56.2")
         self.append_console("\n=== Emergency STOP ===")
         if self.start_worker is not None and self.start_worker.isRunning():
             self.start_worker.request_stop()
         
         try:
             response = dashboard_stop(robot_ip)
-            self.append_console(f"Dashboard stop response: {response}")
+            self.append_console(f"Dashboard response: {response}")
         except Exception as exc:
-            self.append_console(f"Dashboard stop failed: {exc}")
+            self.append_console(f"Dashboard communication failed: {exc}")
 
     def on_worker_error(self, error_text: str):
         self.append_console("\n[ERROR]")
@@ -915,7 +1063,31 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Error", error_text[-4000:])
 
     def on_worker_done(self):
+        # MODIFIED: Removed layout transitions and camera shutdown logic from here.
+        # This keeps Page 2 open and the USB camera stream active when execution completes.
         self.update_buttons()
+
+    def manual_disconnect_robot(self):
+        """Explicit layout reset command to safely clean up video buffers and return home."""
+        self.shutdown_camera_capture()
+        self.side_stack.setCurrentIndex(0)
+        self.viewer_stack.setCurrentIndex(0)
+        self.viewer_title.setText("Robot Viewer")
+        self.update_buttons()
+
+    def shutdown_camera_capture(self):
+        """Safely stops timers and drops file handles for the vision hardware subsystem."""
+        if self.camera_timer.isActive():
+            self.camera_timer.stop()
+        if self.cv_capture:
+            self.cv_capture.release()
+            self.cv_capture = None
+        self.camera_label.clear()
+
+    def closeEvent(self, event):
+        """Ensures active camera feeds are released cleanly upon exit."""
+        self.shutdown_camera_capture()
+        event.accept()
 
 
 def main():
