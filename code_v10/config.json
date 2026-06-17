@@ -1,19 +1,37 @@
 {
     "INFO": false,
     "TOOL_INFO": false,
-    "Q_HOME": [0, -1.5708, 1.5708, -1.5708, -1.5708, 0],
+    "Q_HOME": [
+        0,
+        -1.5708,
+        1.5708,
+        -1.5708,
+        -1.5708,
+        0
+    ],
     "SCALE": 0.001,
-    "OFFSET": [-0.99872, -0.05770, 0.08030],
+    "OFFSET": [
+        -0.99872,
+        -0.0577,
+        0.0803
+    ],
     "VEL": 0.01,
     "RAPID_VEL": 0.01,
     "ACC": 0.3,
     "N_INTERP": 75,
     "N_ARC": 20,
     "MIN_TRAJ_SIZE": 0.001,
-    "GRIPPER_LENGTH": 0.100,
-    "TOOL_RADIUS": 0.010,
+    "GRIPPER_LENGTH": 0.1,
+    "TOOL_RADIUS": 0.01,
     "INITIAL_TOOL_ID": 0,
     "REORIENT_VEL": 0.5,
     "RENDER_EVERY": 5,
-    "COALESCE_ANGLE": 1.0
+    "COALESCE_ANGLE": 1.0,
+    "ROBOT_IP": "192.168.56.2",
+    "UPLOAD_METHOD": "sftp",
+    "SFTP_USERNAME": "root",
+    "SFTP_PASSWORD": "easybot",
+    "ROBOT_UPDATE_TIMING": 125,
+    "LINEAR_STEP_SIZE_METERS": 0.001,
+    "ANGULAR_STEP_SIZE_RAD": 0.05
 }

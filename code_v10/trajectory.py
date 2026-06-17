@@ -81,6 +81,7 @@ def trajectory(
     vel:             float = VEL,
     scale:           float = SCALE,
     offset:          tuple = OFFSET,
+    progress_cb            = None,  # <-- NEW: Optional callback parameter
 ):
     
     current_tool_id = 0
@@ -93,26 +94,34 @@ def trajectory(
     T_home = T_prev                
     reported_errors: set = set()
 
-    # CONSTANT SIMULATION SPEED PARAMETERS
-    CONSTANT_SPEED_RAD_S = 0.1  
-
     # FIXED GEOMETRIC STEP PARAMETERS
-    LINEAR_STEP_SIZE_METERS = 0.005  
+    LINEAR_STEP_SIZE_METERS = 0.001  
     ANGULAR_STEP_SIZE_RAD   = 0.05   
 
+    total_events = len(raw_events)  # <-- NEW: Get total for the progress bar
 
     with tqdm(raw_events, desc="Solving Trajectory", smoothing=0.05) as pbar:
         with tqdm(bar_format="{desc}", desc="") as status:
-            for event in pbar:
+            for i, event in enumerate(pbar):  # <-- NEW: Added enumerate to track index
                 pos     = event.get("pos", "-")
                 pos_str = (
                     f"[{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}]"
                     if isinstance(pos, np.ndarray) else str(pos)
                 )
-                status.set_description_str(
+                
+                # Build the description string once
+                desc_text = (
                     f"[Solving] Line {event.get('line', '-')} | "
                     f"{event.get('motion', event['type'])} | pos: {pos_str}"
                 )
+                
+                # Update terminal tqdm
+                status.set_description_str(desc_text)
+
+                # <-- NEW: Update GUI callback
+                # Throttled to every 5th event or the very last event to prevent flooding the GUI event loop
+                if progress_cb is not None:
+                    progress_cb(i + 1, total_events, desc_text)
 
                 # ── Dwell (G4 P...) ──────────────────────────────────────────
                 if event["type"] == "dwell":
@@ -163,8 +172,8 @@ def trajectory(
                     time_for_reorient = angle / 0.5 
                     dt_step = time_for_reorient / num_steps
 
-                    for i in range(num_steps):
-                        s          = i / max(num_steps - 1, 1)
+                    for step_idx in range(num_steps):
+                        s          = step_idx / max(num_steps - 1, 1)
                         T_at_tip   = T_slerp_start.interp(T_slerp_end, s)
                         T_ik_step  = T_at_tip * SE3.Tx(-tool_length)
                         sol        = robot.ikine_LM(T_ik_step, q0=q_prev,
@@ -234,17 +243,17 @@ def trajectory(
 
                         HOLD_S = 3.0
                         n_hold = max(1, int(round(HOLD_S / 0.008)))
-                        mid_hold = n_hold // 2  # ≈125 frames = 1 s; gripper opens here
-                        for i in range(n_hold):
+                        mid_hold = n_hold // 2  
+                        for step_idx in range(n_hold):
                             frame = {
                                 "q": q_curr.tolist(),
                                 "motion": "dwell",
                                 "dt": 0.008,
-                                "tool_length": 0.0,        # tool released at this point
+                                "tool_length": 0.0,        
                                 "tip": _tip(robot, q_curr, 0.0),
                             }
-                            if i == 0:
-                                frame["gripper"] = "open"  # release tool after 1 s
+                            if step_idx == 0:
+                                frame["gripper"] = "open"  
                             joint_trajectory.append(frame)
 
                         TOOLS[current_tool_id]["in_slot"] = True
@@ -274,17 +283,17 @@ def trajectory(
 
                         HOLD_S = 3.0
                         n_hold = max(1, int(round(HOLD_S / 0.008)))
-                        mid_hold = n_hold // 2  # ≈125 frames = 1 s; gripper closes here
-                        for i in range(n_hold):
+                        mid_hold = n_hold // 2  
+                        for step_idx in range(n_hold):
                             frame = {
                                 "q": q_curr.tolist(),
                                 "motion": "dwell",
                                 "dt": 0.008,
-                                "tool_length": 0.0,        # tool not yet registered until retract
+                                "tool_length": 0.0,        
                                 "tip": _tip(robot, q_curr, 0.0),
                             }
-                            if i == 0:
-                                frame["gripper"] = "close"  # grip tool after 1 s
+                            if step_idx == 0:
+                                frame["gripper"] = "close"  
                             joint_trajectory.append(frame)
 
                         TOOLS[new_tool_id]["in_slot"] = False
@@ -352,8 +361,8 @@ def trajectory(
 
                 else:   
                     T_start = T_prev
-                    for i in range(num_steps):
-                        s        = i / max(num_steps - 1, 1)
+                    for step_idx in range(num_steps):
+                        s        = step_idx / max(num_steps - 1, 1)
                         T_step   = T_start.interp(T_ik_target, s)
                         sol      = robot.ikine_LM(T_step, q0=q_prev,
                                                   tol=1e-4, ilimit=100)

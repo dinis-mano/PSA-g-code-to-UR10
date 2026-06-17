@@ -32,16 +32,16 @@ from ur_program_transfer_v2 import (
 # Robot/upload configuration
 # ---------------------------------------------------------------------------
 
-ROBOT_IP = "192.168.56.2"
+ROBOT_IP = "192.168.56.2"   #DONE
 
 # Use "sftp" for PolyScope 5 with SSH/SFTP enabled. Use "ftp" if your robot
 # has plain FTP enabled instead.
-UPLOAD_METHOD = "sftp"
+UPLOAD_METHOD = "sftp"  #DONE
 
 # Default SFTP credentials often used on UR controllers. If this is not valid
 # on your robot, the program will ask you for the password at runtime.
-SFTP_USERNAME = "root"
-SFTP_PASSWORD = "easybot"
+SFTP_USERNAME = "root"    #DONE
+SFTP_PASSWORD = "easybot"   #DONE
 
 # The generated script is uploaded here. The PolyScope wrapper .urp must have
 # a Script node in "File" mode pointing to this exact file.
@@ -52,11 +52,16 @@ REMOTE_SCRIPT_FILENAME = "generated_gcode_program.script"
 # Program -> Script node -> File -> /programs/generated_gcode_program.script
 WRAPPER_URP_PROGRAM = "gcode_runner.urp"
 
-SERVO_DT = 0.008  # 125 Hz, suitable for classic UR10/CB-series timing
+ROBOT_UPDATE_TIMING = 125   #DONE
 
-_LOOKAHEAD = 0.06   # tight tracking (high accuracy, low smoothness (0.03 - 0.20)
-_SERVO_GAIN = 300
+SERVO_DT = 1/ROBOT_UPDATE_TIMING  # 125 Hz, suitable for classic UR10/CB-series timing
 
+_LOOKAHEAD = 0.06   # tight tracking (high accuracy, low smoothness (0.03 - 0.20)   #DONE
+_SERVO_GAIN = 300   #DONE
+
+GRIPPER_OFF_IO = 0   #DONE
+GRIPPER_ON_IO  = 1   #DONE
+ 
 
 def retry_with_prompt(connect_fn, description="connection"):
     """
@@ -293,11 +298,11 @@ def _set_gripper(io, state: str) -> None:
     state must be "open" or "close".
     """
     if state == "open":
-        io.setStandardDigitalOut(0, False)   # close signal OFF
-        io.setStandardDigitalOut(1, True)    # open  signal ON"
+        io.setStandardDigitalOut(GRIPPER_OFF_IO, False)   # close signal OFF
+        io.setStandardDigitalOut(GRIPPER_ON_IO, True)    # open  signal ON"
     elif state == "close":
-        io.setStandardDigitalOut(1, False)   # open  signal OFF  (cut first)
-        io.setStandardDigitalOut(0, True)    # close signal ON
+        io.setStandardDigitalOut(GRIPPER_ON_IO, False)   # open  signal OFF  (cut first)
+        io.setStandardDigitalOut(GRIPPER_OFF_IO, True)    # close signal ON
     else:
         raise ValueError(f"Unknown gripper state: {state!r}. Use 'open' or 'close'.")
 
