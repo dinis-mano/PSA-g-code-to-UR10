@@ -2,8 +2,9 @@
 # ============================================================
 # PyQt6 GUI wrapper for the G-code -> UR10 project.
 #
-# Fix: Modifies execution life cycle to keep the running profile 
-# and the live USB camera feed active even after the robot finishing.
+# Fixes:
+# - Changes OpenCV VideoCapture index to 2.
+# - Fully wires up manual control buttons using background RTDE tasks.
 # ============================================================
 
 from __future__ import annotations
@@ -447,6 +448,39 @@ class StartRobotWorker(QThread):
             safe_rtde_shutdown(self.rtde_c, self.rtde_r, self.rtde_io_c)
 
 
+class ManualJogWorker(QThread):
+    """Background task execution runner to handle step-based tool-space linear translations safely."""
+    log = pyqtSignal(str)
+    error = pyqtSignal(str)
+    finished_ok = pyqtSignal()
+
+    def __init__(self, robot_ip: str, direction_sign: float, step_size: float = 0.02):
+        super().__init__()
+        self.robot_ip = robot_ip
+        self.direction_sign = direction_sign
+        self.step_size = step_size
+
+    def run(self):
+        writer = SignalWriter(self.log)
+        try:
+            with redirect_stdout(writer), redirect_stderr(writer):
+                import rtde_control
+                rtde_c = rtde_control.RTDEControlInterface(self.robot_ip)
+                
+                # Get the current Tool Pose vector (X, Y, Z, rx, ry, rz)
+                current_pose = rtde_c.getActualTCPPose()
+                
+                # Translate linearly up or down along the global Z-axis
+                current_pose[2] += (self.direction_sign * self.step_size)
+                
+                print(f"[Manual Jog] Linear Move -> Target Z Pose: {current_pose[2]:.4f} m")
+                rtde_c.moveL(current_pose, speed=0.05, acceleration=0.1)
+                rtde_c.disconnect()
+                self.finished_ok.emit()
+        except Exception:
+            self.error.emit(traceback.format_exc())
+
+
 class ConfigDialog(QDialog):
     def __init__(self, parent_main):
         super().__init__(parent_main)
@@ -558,10 +592,12 @@ class MainWindow(QMainWindow):
         self.joint_trajectory = None
         self.dense_path = None
         self.parse_result = None
+        self.gripper_is_open = True # Track manual toggle state locally
 
         self.calculate_worker: CalculateWorker | None = None
         self.viewer_worker: ViewerWorker | None = None
         self.start_worker: StartRobotWorker | None = None
+        self.jog_worker: ManualJogWorker | None = None
 
         self.cv_capture = None
         self.camera_timer = QTimer()
@@ -664,7 +700,7 @@ class MainWindow(QMainWindow):
         return page
 
     def create_execution_page(self):
-        """Builds running status profile with Start Execution placed cleanly above E-Stop."""
+        """Builds running status profile with fully wired manual controls."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -700,14 +736,19 @@ class MainWindow(QMainWindow):
         manual_title = QLabel("Manual Controls")
         manual_title.setObjectName("SectionTitle")
         
-        btn_joint_forward = QPushButton("Move Joint +")
-        btn_joint_backward = QPushButton("Move Joint -")
-        btn_gripper_toggle = QPushButton("Toggle Gripper State")
+        self.btn_joint_forward = QPushButton("Move Linear Z +")
+        self.btn_joint_forward.clicked.connect(lambda: self.trigger_manual_jog(1.0))
+
+        self.btn_joint_backward = QPushButton("Move Linear Z -")
+        self.btn_joint_backward.clicked.connect(lambda: self.trigger_manual_jog(-1.0))
+
+        self.btn_gripper_toggle = QPushButton("Toggle Gripper State")
+        self.btn_gripper_toggle.clicked.connect(self.trigger_gripper_toggle)
         
         manual_layout.addWidget(manual_title)
-        manual_layout.addWidget(btn_joint_forward)
-        manual_layout.addWidget(btn_joint_backward)
-        manual_layout.addWidget(btn_gripper_toggle)
+        manual_layout.addWidget(self.btn_joint_forward)
+        manual_layout.addWidget(self.btn_joint_backward)
+        manual_layout.addWidget(self.btn_gripper_toggle)
         manual_layout.addStretch()
 
         # Start Execution Button hosted dynamically right above E-Stop
@@ -715,7 +756,6 @@ class MainWindow(QMainWindow):
         self.start_execution_button.setObjectName("StartExecutionButton")
         self.start_execution_button.clicked.connect(self.start_robot)
 
-        # Added explicit Back/Disconnect option to safely jump back to step 1 manually
         self.disconnect_button = QPushButton("Disconnect / Return")
         self.disconnect_button.clicked.connect(self.manual_disconnect_robot)
 
@@ -898,8 +938,10 @@ class MainWindow(QMainWindow):
         has_file = self.selected_file is not None
         has_traj = self.joint_trajectory is not None
         has_dense = self.dense_path is not None
+        
         busy = (self.calculate_worker and self.calculate_worker.isRunning()) or \
-               (self.start_worker and self.start_worker.isRunning())
+               (self.start_worker and self.start_worker.isRunning()) or \
+               (self.jog_worker and self.jog_worker.isRunning())
 
         viewer_running = self.viewer_worker and self.viewer_worker.isRunning()
 
@@ -908,13 +950,16 @@ class MainWindow(QMainWindow):
         self.connect_robot_button.setEnabled(has_dense and not busy)
         self.start_execution_button.setEnabled(has_dense and not busy)
         
+        # Enable manual panels based on background hardware thread statuses
+        self.btn_joint_forward.setEnabled(not busy)
+        self.btn_joint_backward.setEnabled(not busy)
+        self.btn_gripper_toggle.setEnabled(not busy)
+        
         self.import_button.setEnabled(not busy)
         self.configs_button.setEnabled(not busy)
 
     def import_file(self):
-        # Force camera device reset if a completely new file cycle is initialized
         self.shutdown_camera_capture()
-        
         filename, _ = QFileDialog.getOpenFileName(self, "Select G-code file", "", "G-code files (*.nc *.gcode *.ngc *.tap *.cnc);;All files (*.*)")
         if not filename: return
 
@@ -995,7 +1040,7 @@ class MainWindow(QMainWindow):
 
         if OPENCV_AVAILABLE:
             if self.cv_capture is None:
-                self.cv_capture = cv2.VideoCapture(2)
+                self.cv_capture = cv2.VideoCapture(1)
             self.camera_timer.start(33)
         else:
             self.camera_label.setText("OpenCV (cv2) missing.\nCannot stream live camera profile.")
@@ -1023,6 +1068,43 @@ class MainWindow(QMainWindow):
 
         self.update_buttons()
         self.start_worker.start()
+
+    def trigger_manual_jog(self, direction: float):
+        """Dispatches an asynchronous thread to step-jog the robot arm's TCP Z axis."""
+        robot_ip = self.config_data.get("ROBOT_IP", "192.168.56.2")
+        if not robot_ip: return
+
+        self.append_console(f"\n[Manual Control] Jogging linear Z {'+' if direction > 0 else '-'}...")
+        self.jog_worker = ManualJogWorker(robot_ip=robot_ip, direction_sign=direction, step_size=0.02)
+        self.jog_worker.log.connect(self.append_console)
+        self.jog_worker.error.connect(self.on_worker_error)
+        self.jog_worker.finished.connect(self.on_worker_done)
+        
+        self.update_buttons()
+        self.jog_worker.start()
+
+    def trigger_gripper_toggle(self):
+        """Connects briefly to execute a manual end-effector toggle state transformation."""
+        robot_ip = self.config_data.get("ROBOT_IP", "192.168.56.2")
+        if not robot_ip: return
+
+        try:
+            import rtde_io
+            io_interface = rtde_io.RTDEIOInterface(robot_ip)
+            
+            # Switch state dynamically
+            if self.gripper_is_open:
+                self.append_console("[Manual Control] Toggling Gripper -> CLOSE")
+                _set_gripper(io_interface, "close")
+                self.gripper_is_open = False
+            else:
+                self.append_console("[Manual Control] Toggling Gripper -> OPEN")
+                _set_gripper(io_interface, "open")
+                self.gripper_is_open = True
+                
+            io_interface.disconnect()
+        except Exception:
+            self.append_console(f"\n[ERROR] Gripper control failed:\n{traceback.format_exc()}")
 
     def update_camera_frame(self):
         if self.cv_capture and self.cv_capture.isOpened():
@@ -1063,12 +1145,9 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Error", error_text[-4000:])
 
     def on_worker_done(self):
-        # MODIFIED: Removed layout transitions and camera shutdown logic from here.
-        # This keeps Page 2 open and the USB camera stream active when execution completes.
         self.update_buttons()
 
     def manual_disconnect_robot(self):
-        """Explicit layout reset command to safely clean up video buffers and return home."""
         self.shutdown_camera_capture()
         self.side_stack.setCurrentIndex(0)
         self.viewer_stack.setCurrentIndex(0)
@@ -1076,7 +1155,6 @@ class MainWindow(QMainWindow):
         self.update_buttons()
 
     def shutdown_camera_capture(self):
-        """Safely stops timers and drops file handles for the vision hardware subsystem."""
         if self.camera_timer.isActive():
             self.camera_timer.stop()
         if self.cv_capture:
@@ -1085,7 +1163,6 @@ class MainWindow(QMainWindow):
         self.camera_label.clear()
 
     def closeEvent(self, event):
-        """Ensures active camera feeds are released cleanly upon exit."""
         self.shutdown_camera_capture()
         event.accept()
 

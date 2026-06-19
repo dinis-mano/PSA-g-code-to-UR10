@@ -134,7 +134,7 @@ def viewer(robot, q_home, joint_trajectory):
 
                 if is_dwell:
                     # Cap the visible pause so you don't slow down playback excessively
-                    visible_pause = min(frame.get("duration", 0.0), 1.5)
+                    visible_pause = min(frame.get("duration", 0.0), 0.5)
                     if visible_pause > 0:
                         time.sleep(visible_pause)
  

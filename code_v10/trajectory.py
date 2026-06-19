@@ -81,7 +81,7 @@ def trajectory(
     vel:             float = VEL,
     scale:           float = SCALE,
     offset:          tuple = OFFSET,
-    progress_cb            = None,  # <-- NEW: Optional callback parameter
+    progress_cb            = None,
 ):
     
     current_tool_id = 0
@@ -359,7 +359,7 @@ def trajectory(
                             })
                         q_prev = q_target_smooth
 
-                else:   
+                else:   # Linear Movement
                     T_start = T_prev
                     for step_idx in range(num_steps):
                         s        = step_idx / max(num_steps - 1, 1)
